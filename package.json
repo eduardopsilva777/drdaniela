@@ -38,9 +38,10 @@
     "data:rotate-key": "tsx scripts/rotate-encryption-key.ts",
     "assistant:eval": "tsx scripts/assistant-eval.ts",
     "postinstall": "prisma generate",
-    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
-    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy",
-    "upload": "opennextjs-cloudflare build && opennextjs-cloudflare upload",
+    "cf:build": "node scripts/cloudflare-build.mjs",
+    "cf:deploy": "node scripts/cloudflare-build.mjs deploy",
+    "cf:setup": "node scripts/cloudflare-setup.mjs",
+    "cf:secrets": "node scripts/cloudflare-setup.mjs secrets",
     "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts"
   },
   "dependencies": {

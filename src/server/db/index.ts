@@ -28,12 +28,61 @@ function clientOptions() {
   };
 }
 
+// -----------------------------------------------------------------------------
+// Cloudflare Workers (OpenNext + Hyperdrive)
+// -----------------------------------------------------------------------------
+
+/** Contexto da requisição que o OpenNext publica no escopo global (sem importar o pacote dele). */
+interface CloudflareRequestContext {
+  env: Record<string, unknown>;
+  ctx: object;
+}
+
+function cloudflareRequest(): { ctx: object; connectionString: string } | null {
+  const context = (globalThis as Record<symbol, unknown>)[Symbol.for("__cloudflare-context__")] as
+    | CloudflareRequestContext
+    | undefined;
+  const hyperdrive = context?.env.HYPERDRIVE as { connectionString?: string } | undefined;
+  return context && hyperdrive?.connectionString ? { ctx: context.ctx, connectionString: hyperdrive.connectionString } : null;
+}
+
+/**
+ * No Workers, uma conexão aberta numa requisição não pode ser usada em outra.
+ * Por isso cada requisição tem os próprios clientes, e quem mantém o pool de
+ * conexões com o PostgreSQL é o Hyperdrive. Os clientes são esquecidos junto
+ * com a requisição.
+ */
+const workerClients = new WeakMap<object, Map<string, DbClient>>();
+
+function getWorkerDb(request: { ctx: object; connectionString: string }, schema: string | null): DbClient {
+  let clients = workerClients.get(request.ctx);
+  if (!clients) {
+    clients = new Map();
+    workerClients.set(request.ctx, clients);
+  }
+  const key = schema ?? "";
+  let client = clients.get(key);
+  if (!client) {
+    const { log, errorFormat } = clientOptions();
+    client = createPrismaClient(request.connectionString, {
+      log: [...log],
+      errorFormat,
+      maxConnections: 5,
+      ...(schema ? { schema } : {}),
+    });
+    clients.set(key, client);
+  }
+  return client;
+}
+
 /**
  * Banco da instalação de uma clínica só (schema de DATABASE_URL). Instância
  * única por processo, reutilizada entre recargas do servidor de desenvolvimento
- * para não esgotar conexões.
+ * para não esgotar conexões. No Cloudflare, a conexão vem do Hyperdrive.
  */
 export function getDefaultDb(): DbClient {
+  const worker = cloudflareRequest();
+  if (worker) return getWorkerDb(worker, null);
   if (!globalForDb.__crmPrisma) {
     const { log, errorFormat } = clientOptions();
     globalForDb.__crmPrisma = createPrismaClient(getServerEnv().DATABASE_URL, { log: [...log], errorFormat });
@@ -45,6 +94,8 @@ export function getDefaultDb(): DbClient {
 export function getClinicDb(clinic: Pick<Clinic, "schemaName">): DbClient {
   // Instalação antiga adotada como clínica: os dados continuam em `public`.
   if (clinic.schemaName === "public") return getDefaultDb();
+  const worker = cloudflareRequest();
+  if (worker) return getWorkerDb(worker, clinic.schemaName);
   const clients = (globalForDb.__clinniClinicDbs ??= new Map());
   let client = clients.get(clinic.schemaName);
   if (!client) {

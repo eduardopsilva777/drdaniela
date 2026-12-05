@@ -26,7 +26,7 @@ Um módulo só aparece como disponível quando funciona de ponta a ponta (telas,
 - **Agendador do ciclo de automação:** o endpoint `/api/jobs/automation` (lembretes, acompanhamentos, fila do assistente e reenvios; `/api/jobs/reminders` continua como sinônimo) existe e as configurações prontas (crontab, systemd, Vercel, GitHub Actions) estão em [`docs/operacao.md`](docs/operacao.md#3-agendador-da-fila-de-lembretes), mas o agendador precisa ser ligado na hospedagem. Sem ele, a fila só é processada pelo botão “Processar fila” (perfis Profissional e Administração) — e o servidor avisa no log ao iniciar sem `CRON_SECRET`.
 - **Retenção de dados pessoais:** a rotina automática cobre apenas dados técnicos. Prazos de guarda de dados de pacientes e anonimização de leads antigos dependem de decisão jurídica da clínica — veja [`docs/seguranca-e-lgpd.md`](docs/seguranca-e-lgpd.md).
 - **IA conversacional real:** implementada e testada com provedor simulado, CRM simulado e PostgreSQL real, mas **sem nenhuma chamada à API da Anthropic neste ambiente** (sem chave; chamadas pagas não autorizadas). Antes de ativar: contrato e base legal para a transferência internacional (LGPD art. 33), `ANTHROPIC_API_KEY` e a avaliação `npm run assistant:eval -- --confirm-costs` ([docs/assistente-ia.md](docs/assistente-ia.md)).
-- **Hospedagem:** a recomendação é Node.js convencional; o empacotamento para Cloudflare Workers (OpenNext) falhou e não está validado ([docs/hospedagem.md](docs/hospedagem.md)).
+- **Hospedagem:** no ar no Cloudflare Workers (OpenNext + Hyperdrive + Supabase em São Paulo), uma clínica só. Passo a passo e limites em [docs/hospedagem.md](docs/hospedagem.md). Node.js convencional continua funcionando.
 - **Mídia no WhatsApp:** mensagens recebidas com imagem, áudio ou documento são registradas apenas como “[tipo] conteúdo não exibido” (a mídia não é baixada nem armazenada).
 - **Notificações em tempo real:** a tela de conversas não se atualiza sozinha (há o botão “Atualizar”), para não manter sessões ociosas abertas indefinidamente.
 - **Agenda por sala/equipamento** e **pagamentos/financeiro** estão fora do escopo atual.
@@ -280,7 +280,7 @@ Atrás de um proxy reverso que acrescenta o IP do cliente ao `X-Forwarded-For`, 
 
 ### Hospedagem
 
-Recomendação: **Node.js convencional + PostgreSQL gerenciado** (comparação e arquitetura em [`docs/hospedagem.md`](docs/hospedagem.md)). O repositório também contém `wrangler.jsonc`, `open-next.config.ts` e os scripts `preview`/`deploy`/`upload` do OpenNext para Cloudflare Workers, gerados automaticamente pelo Wrangler — esse caminho **não está validado**: o empacotamento falhou (dependências nativas e versão do Next) e o limite de 30 s do `waitUntil` não comporta o atendimento com IA. Não faça deploy no Workers sem cumprir os pré-requisitos listados no documento.
+Em uso: **Cloudflare Workers** (OpenNext) com PostgreSQL no Supabase via Hyperdrive — `npm run cf:setup`, `npm run cf:deploy` e `npm run cf:secrets` ([`docs/hospedagem.md`](docs/hospedagem.md#cloudflare-workers-em-uso)). Alternativa sem ajustes: Node.js convencional + PostgreSQL gerenciado (`npm run build && npm start`).
 
 ## Decisões técnicas
 

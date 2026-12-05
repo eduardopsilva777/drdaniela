@@ -1,12 +1,18 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"main": ".open-next/worker.js",
+	// Servidor do OpenNext + agendador (cloudflare/worker.mjs). Build em Linux:
+	// scripts/cloudflare-build.sh (docs/hospedagem.md).
+	"main": "cloudflare/worker.mjs",
 	"name": "clinni",
 	"compatibility_date": "2026-11-04",
 	"compatibility_flags": [
 		"nodejs_compat",
-		"global_fetch_strictly_public"
+		"global_fetch_strictly_public",
+		// Desde 2026 o padrão descarta promessas resolvidas fora da requisição
+		// que as criou; o cache do Next/OpenNext depende disso (erro 1101 no /login).
+		"no_handle_cross_request_promise_resolution"
 	],
+	"workers_dev": true,
 	"assets": {
 		"directory": ".open-next/assets",
 		"binding": "ASSETS"
@@ -23,5 +29,30 @@
 		// Enable image optimization
 		// see https://opennext.js.org/cloudflare/howtos/image
 		"binding": "IMAGES"
+	},
+	// Conexão com o PostgreSQL (Supabase, São Paulo) pelo pool do Cloudflare.
+	// Criado com: npx wrangler hyperdrive create clinni-db --connection-string="…"
+	"hyperdrive": [
+		{
+			"binding": "HYPERDRIVE",
+			"id": "ec8dbcd6550246caa9f70c153e3f09e4"
+		}
+	],
+	// Ciclo de automação a cada 5 minutos (cloudflare/worker.mjs → /api/jobs/automation).
+	"triggers": {
+		"crons": ["*/5 * * * *"]
+	},
+	"observability": {
+		"enabled": true
+	},
+	// Configuração não secreta. Segredos (DATA_ENCRYPTION_KEY, CRON_SECRET) com
+	// `npx wrangler secret put`, nunca aqui.
+	"vars": {
+		// Ignorada no Cloudflare: a conexão vem do Hyperdrive. Só satisfaz a validação.
+		"DATABASE_URL": "postgresql://via-hyperdrive.invalid/clinni",
+		"APP_URL": "https://clinni.eduardopereira-dev1.workers.dev",
+		"APP_TIMEZONE": "America/Sao_Paulo",
+		"WHATSAPP_PROVIDER": "disabled",
+		"AI_PROVIDER": "disabled"
 	}
 }
