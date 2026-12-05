@@ -32,6 +32,12 @@ import {
 const MAX_BODY_BYTES = 1024 * 1024;
 
 /**
+ * Espera curta antes de responder: mensagens em sequência ("oi" / "quanto
+ * custa…") chegam juntas na fila e recebem uma resposta só.
+ */
+const BURST_HOLD_MS = 3_000;
+
+/**
  * Agenda a resposta do assistente para depois da resposta à Meta. Se não for
  * possível agendar (fora do ciclo de requisição do Next), as mensagens ficam
  * pendentes e o ciclo de automação as processa — o webhook nunca falha por isso.
@@ -40,6 +46,7 @@ function scheduleAssistant(db: DbClient) {
   try {
     after(async () => {
       try {
+        await new Promise((resolve) => setTimeout(resolve, BURST_HOLD_MS));
         await processAssistantQueue(db, getAutomationDependencies());
       } catch (error) {
         logger.error("whatsapp.webhook.assistant_failed", { err: error });

@@ -89,6 +89,8 @@ export const assistantStateSchema = z.object({
   nextStepAsked: z.boolean().default(false),
   consentAsked: z.boolean().default(false),
   unknownCount: z.number().int().min(0).max(20).default(0),
+  /** Busca de cadastro duplicado (mesmo nome) já feita nesta conversa. */
+  duplicateChecked: z.boolean().default(false),
   /** Último aviso de urgência de saúde enviado (evita repetir o texto a cada mensagem). */
   urgentNoticeAt: z.string().nullable().default(null),
   updatedAt: z.string().nullable().default(null),

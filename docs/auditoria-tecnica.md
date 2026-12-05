@@ -69,7 +69,12 @@ Auditoria própria da IA: 15 achados. Primeira entrega, a de maior risco: segura
 | IA2 | Alta | Pergunta de saúde respondida com o texto do próprio modelo. | **Corrigido:** vai sempre o texto aprovado pela clínica. Nova checagem barra remédio, dose, pomada, compressa e frases como "é normal inchar" quando não estão na base aprovada. |
 | IA7 | Média | Checagem de preço e promessas fácil de driblar. | **Corrigido:** valor sem "R$" ("fica 350 no pix"), parcela ("12x de 99"), número de parcelas, desconto/grátis/brinde/promoção sem fonte, "confirmado"/"te espero" sem ação concluída, link comparado por inteiro. |
 | IA12 | Baixa | "ok, vou ver com meu marido" contava como confirmação; "não confirmo" confirmava presença. | **Corrigido.** |
-| IA3–IA6, IA8–IA11, IA13–IA15 | Média/Alta | Fila, identidade do contato, injeção de texto, mídia, cache de prompt e política de cancelamento. | **Próximas etapas da fase da IA.** |
+| IA3 | Alta | Mensagem enviada durante uma resposta esperava o próximo ciclo (até 5 min) e repetia a resposta anterior, com nova apresentação. | **Corrigido:** espera de 3 s no webhook (rajada vira uma resposta só); ao terminar, a fila puxa na hora as mensagens da mesma conversa; histórico montado com todas as mensagens até agora, separando só o que nenhuma execução tratou. |
+| IA4 / D13 | Alta (inativo) | No Workers, o segundo plano é cortado em 30 s; execução cortada voltava à fila sem limite. Vaga do limitador de chamadas à IA ficava presa. | **Parcial:** execução cortada mais de 3 vezes para, a equipe assume e o contato é avisado; vaga do limitador volta sozinha após o tempo limite. **Pendente:** fila do Cloudflare (Queues) antes de ligar WhatsApp e IA no Workers. |
+| IA5 | Média-alta | Agendamento confirmado não era à prova de repetição (turno refeito após queda). | **Corrigido:** agendar, remarcar e cancelar reconhecem a ação já feita e contam como concluída. |
+| IA13 | Baixa | Nova tentativa do turno repetia observação e oportunidade na linha do tempo do lead. | **Corrigido.** |
+| IA14 | Baixa | `register_lead` contava ao modelo que existe outro cadastro com o mesmo nome (consulta de "fulana é cliente?"). | **Corrigido:** checagem uma vez por conversa, só para a equipe. |
+| IA6, IA8–IA11, IA15 | Média | Identidade do contato (telefone compartilhado, 9º dígito), injeção de texto no histórico, mídia e botões, cache de prompt e política de cancelamento. | **Próximas etapas da fase da IA.** |
 
 # Auditoria técnica — preparação para produção (02/11/2026)
 

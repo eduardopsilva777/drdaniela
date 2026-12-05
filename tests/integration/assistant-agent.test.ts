@@ -349,6 +349,99 @@ describe("IA conversacional ponta a ponta", () => {
   });
 });
 
+describe("fila: mensagens durante uma resposta e turnos repetidos", () => {
+  it("mensagem que chega durante uma resposta é atendida logo em seguida, sem repetir a anterior", async () => {
+    await setupClinic();
+    const provider = new RecordingProvider();
+    const phone = uniquePhone();
+    const model = new ScriptedAgentModel();
+    let conversationId = "";
+    model.then(async () => {
+      // Enquanto a IA ainda responde ao "oi", chega a pergunta de preço.
+      await receive(phone, "quanto custa o botox?", at(0.5));
+      return finalReply("Oi! Sou a assistente virtual da clínica. Como posso ajudar?");
+    });
+    model.then(
+      toolCall("search_knowledge", { query: "preço botox" }),
+      finalReply("O botox fica em R$ 1.200,00, em até 3x no cartão.", { intent: "pricing", source_refs: ["K1"] }),
+    );
+    ({ conversationId } = await receive(phone, "oi tudo bem?", at(0)));
+
+    // Um único ciclo: a segunda mensagem não espera o próximo ciclo de automação.
+    await processAssistantQueue(db, dependencies(provider, model), { now: at(1) });
+    expect(provider.sent.map((message) => message.body)).toEqual([
+      "Oi! Sou a assistente virtual da clínica. Como posso ajudar?",
+      "O botox fica em R$ 1.200,00, em até 3x no cartão.",
+    ]);
+    // O segundo turno vê a resposta ao "oi" no histórico e responde só à pergunta nova.
+    const second = contextOf(model, 1);
+    expect(second).toContain("Como posso ajudar?");
+    const newMessages = second.slice(second.indexOf("<mensagens_novas>"));
+    expect(newMessages).toContain("quanto custa o botox?");
+    expect(newMessages).not.toContain("oi tudo bem?");
+    expect(second).not.toContain("primeira resposta");
+    expect(await db.assistantRun.count({ where: { conversationId, status: "COMPLETED" } })).toBe(2);
+    expect(model.pending).toBe(0);
+  });
+
+  it("turno repetido depois de gravar o agendamento não agenda de novo", async () => {
+    await setupClinic();
+    const provider = new RecordingProvider();
+    const phone = uniquePhone();
+    const model = new ScriptedAgentModel();
+    const deps = dependencies(provider, model);
+
+    model.then(toolCall("register_lead", { name: "ana souza", interest: "" }), finalReply("Prazer, Ana! Quer agendar uma avaliação?"));
+    const { conversationId } = await receive(phone, "me chamo ana souza", at(0));
+    await processAssistantQueue(db, deps, { now: at(1) });
+    model.then(
+      toolCall("check_availability", { purpose: "new", appointment_ref: "", date: "2026-11-03", period: "afternoon", weekday: -1 }),
+      toolCall("propose_booking", { slot_ref: "S1", return_ref: "" }),
+      finalReply("Tenho terça à tarde. Posso confirmar?", { intent: "schedule" }),
+    );
+    await receive(phone, "terça de tarde?", at(2));
+    await processAssistantQueue(db, deps, { now: at(3) });
+    const proposed = (await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversationId } })).assistantState;
+
+    model.then(toolCall("confirm_pending_action"), finalReply("Prontinho, Ana! Agendei sua avaliação.", { intent: "schedule" }));
+    await receive(phone, "sim, pode marcar", at(4));
+    await processAssistantQueue(db, deps, { now: at(5) });
+    expect(await db.appointment.count()).toBe(1);
+
+    // Processo cortado depois de gravar o agendamento e antes de salvar o estado:
+    // a execução volta para a fila com a mesma ação pendente e a mesma confirmação.
+    const run = await db.assistantRun.findFirstOrThrow({ where: { conversationId }, orderBy: { createdAt: "desc" } });
+    await db.whatsAppConversation.update({ where: { id: conversationId }, data: { assistantState: proposed ?? undefined } });
+    await db.assistantRun.update({ where: { id: run.id }, data: { status: "PENDING", attempts: 1, completedAt: null, outcome: null } });
+    model.then(toolCall("confirm_pending_action"), finalReply("Prontinho, Ana! Agendei sua avaliação.", { intent: "schedule" }));
+    await processAssistantQueue(db, deps, { now: at(6) });
+
+    expect(await db.appointment.count()).toBe(1);
+    expect((await db.assistantRun.findUniqueOrThrow({ where: { id: run.id } })).outcome).toBe("BOOKED");
+    expect(model.pending).toBe(0);
+  });
+
+  it("execução cortada no meio várias vezes: para de voltar à fila, a equipe assume e o contato é avisado", async () => {
+    await setupClinic();
+    const provider = new RecordingProvider();
+    const phone = uniquePhone();
+    const model = new ScriptedAgentModel();
+    const { conversationId, messageId } = await receive(phone, "oi", at(0));
+    // Três tentativas já começaram e foram cortadas (servidor encerrado no meio).
+    await db.assistantRun.update({ where: { inboundMessageId: messageId! }, data: { status: "PROCESSING", attempts: 3, lockedAt: at(0) } });
+
+    await processAssistantQueue(db, dependencies(provider, model), { now: at(30) });
+    expect(await db.assistantRun.findUniqueOrThrow({ where: { inboundMessageId: messageId! } })).toMatchObject({
+      status: "FAILED",
+      errorCode: "interrupted",
+    });
+    expect((await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversationId } })).mode).toBe("HUMAN");
+    expect(await db.staffTask.count({ where: { kind: "HANDOFF", conversationId } })).toBe(1);
+    expect(provider.sent).toHaveLength(1);
+    expect(model.requests).toHaveLength(0);
+  });
+});
+
 describe("renovação de protocolos (retorno previsto)", () => {
   it("convida, agenda vinculado ao retorno com confirmação e encerra os lembretes do retorno", async () => {
     const { team } = await setupClinic();

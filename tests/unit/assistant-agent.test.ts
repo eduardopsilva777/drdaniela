@@ -700,6 +700,17 @@ describe("provedor e infraestrutura", () => {
     expect(peak).toBe(2);
   });
 
+  it("limitador: vaga de uma chamada cortada volta depois do prazo; sinal cancelado falha na hora", async () => {
+    const limiter = createConcurrencyLimiter(1, { maxHoldMs: 20 });
+    // Tarefa que nunca termina (processo cortado no meio).
+    void limiter.run(() => new Promise<void>(() => {}));
+    await expect(limiter.run(async () => "ok")).resolves.toBe("ok");
+
+    const aborted = new AbortController();
+    aborted.abort(new Error("cancelado"));
+    await expect(limiter.run(async () => "nunca", aborted.signal)).rejects.toThrow("cancelado");
+  });
+
   it("custo estimado em milionésimos de dólar", () => {
     const pricing = { inputPerMTok: 4, outputPerMTok: 20, cacheReadPerMTok: 0.2, cacheWritePerMTok: 5 };
     expect(costMicros({ inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, pricing)).toBe(4_000_000);

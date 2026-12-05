@@ -108,8 +108,17 @@ export function costMicros(usage: AgentUsage, pricing: ModelPricing): number {
   return Math.round(dollars * 1_000_000);
 }
 
-/** Semáforo simples por processo (o provedor também limita; isto evita rajadas). */
-export function createConcurrencyLimiter(maxConcurrent: number): ConcurrencyLimiter {
+/**
+ * Semáforo simples por processo (o provedor também limita; isto evita rajadas).
+ *
+ * Cada vaga tem um prazo máximo (`maxHoldMs`): no Workers, uma tarefa cortada
+ * no meio (fim do tempo de segundo plano) nunca chega ao `finally`, e a vaga
+ * ficaria presa até a instância ser reciclada — com todas presas, nenhuma
+ * chamada nova sairia. Vencido o prazo, a vaga volta, uma única vez.
+ * Uma espera com o sinal já cancelado falha na hora.
+ */
+export function createConcurrencyLimiter(maxConcurrent: number, options: { maxHoldMs?: number } = {}): ConcurrencyLimiter {
+  const maxHoldMs = options.maxHoldMs ?? 5 * 60_000;
   let active = 0;
   const waiting: Array<() => void> = [];
   // A vaga passa direto para quem espera (sem liberar e reocupar), para que uma
@@ -121,6 +130,7 @@ export function createConcurrencyLimiter(maxConcurrent: number): ConcurrencyLimi
   };
   return {
     async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+      if (signal?.aborted) throw signal.reason ?? new Error("aborted");
       if (active < maxConcurrent) {
         active += 1;
       } else {
@@ -138,10 +148,18 @@ export function createConcurrencyLimiter(maxConcurrent: number): ConcurrencyLimi
           signal?.addEventListener("abort", onAbort, { once: true });
         });
       }
+      let released = false;
+      const releaseOnce = () => {
+        if (released) return;
+        released = true;
+        clearTimeout(timer);
+        release();
+      };
+      const timer = setTimeout(releaseOnce, maxHoldMs);
       try {
         return await task();
       } finally {
-        release();
+        releaseOnce();
       }
     },
   };

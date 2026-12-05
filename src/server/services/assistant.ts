@@ -23,6 +23,7 @@ import { costMicros, type AgentRuntime, type AgentUsage } from "@/server/assista
 import { computeAvailableSlots, formatSlotLabel } from "@/server/assistant/availability";
 import { runTurn, type ContactContext, type PortResult, type TurnResult } from "@/server/assistant/engine";
 import { RulesAssistantModel } from "@/server/assistant/rules-model";
+import { splitConversation } from "@/server/assistant/conversation-window";
 import { readAssistantState, type AppointmentOption, type StoredSlot } from "@/server/assistant/state";
 import { detectConsentKeyword, normalizeText, searchTerms } from "@/server/assistant/text";
 import { AssistantModelError, type AssistantModel, type HistoryMessage, type Intent, type KnowledgePassage } from "@/server/assistant/types";
@@ -106,14 +107,30 @@ const MAX_RUN_ATTEMPTS = 3;
 const HISTORY_LIMIT = 8;
 const BLOCKING_STATUSES: AppointmentStatus[] = ["SCHEDULED", "CONFIRMED", "COMPLETED"];
 
-async function claimRuns(db: DbClient, now: Date, limit: number, conversationId?: string): Promise<string[]> {
+/** Execuções extras da mesma conversa puxadas logo após cada resposta (ver `processAssistantQueue`). */
+const MAX_DRAINED_RUNS = 10;
+/** Espera de quem encontra a conversa reservada por outra execução. */
+const BUSY_RETRY_MS = 15_000;
+
+async function claimRuns(
+  db: DbClient,
+  now: Date,
+  limit: number,
+  conversationId?: string,
+  options: { skipLeaseDelay?: boolean } = {},
+): Promise<string[]> {
   const conversationFilter = conversationId ? Prisma.sql`AND "conversation_id" = ${conversationId}::uuid` : Prisma.empty;
+  // A espera curta de quem encontrou a conversa reservada (sem código de erro)
+  // pode ser pulada por quem acabou de liberar a reserva. Esperas após falha do motor, não.
+  const leaseDelay = options.skipLeaseDelay
+    ? Prisma.sql`OR ("error_code" IS NULL AND "next_attempt_at" <= ${new Date(now.getTime() + BUSY_RETRY_MS)})`
+    : Prisma.empty;
   const rows = await db.$queryRaw<Array<{ id: string; created_at: Date }>>`
     UPDATE "assistant_runs" SET "status" = 'PROCESSING', "locked_at" = ${now}, "attempts" = "attempts" + 1
     WHERE "id" IN (
       SELECT "id" FROM "assistant_runs"
       WHERE "status" = 'PENDING'
-        AND ("next_attempt_at" IS NULL OR "next_attempt_at" <= ${now})
+        AND ("next_attempt_at" IS NULL OR "next_attempt_at" <= ${now} ${leaseDelay})
         ${conversationFilter}
       ORDER BY "created_at" ASC
       LIMIT ${limit}
@@ -147,7 +164,9 @@ export async function processAssistantQueue(
 
   const ids = await claimRuns(db, now, options.limit ?? 20, options.conversationId);
   summary.claimed = ids.length;
-  for (const [index, id] of ids.entries()) {
+  let drained = 0;
+  for (let index = 0; index < ids.length; index += 1) {
+    const id = ids[index]!;
     // As execuções do lote rodam uma após a outra. A que não teria tempo de
     // terminar antes de outro processador a considerar presa volta para a fila
     // (com as seguintes), em vez de arriscar processamento em dobro.
@@ -161,9 +180,10 @@ export async function processAssistantQueue(
       summary.released += released.count;
       break;
     }
+    let conversationId: string | null = null;
     try {
       // A reserva da conversa conta a partir do início desta execução (não do lote).
-      await processRun(db, deps, id, now, new Date(now.getTime() + elapsedMs), timings.leaseMs, summary);
+      conversationId = await processRun(db, deps, id, now, new Date(now.getTime() + elapsedMs), timings.leaseMs, summary);
     } catch (error) {
       logger.error("assistant.run.unexpected", { err: error });
       await db.assistantRun.update({
@@ -171,6 +191,15 @@ export async function processAssistantQueue(
         data: { status: "FAILED", errorCode: "unexpected", errorMessage: "Falha inesperada no processamento.", completedAt: now },
       });
       summary.failed += 1;
+    }
+    // Mensagens que chegaram durante esta resposta (devolvidas à fila porque a
+    // conversa estava reservada) seguem na hora, sem esperar o próximo ciclo.
+    if (conversationId && drained < MAX_DRAINED_RUNS) {
+      const claimNow = new Date(now.getTime() + (Date.now() - startedAt));
+      const more = await claimRuns(db, claimNow, MAX_DRAINED_RUNS - drained, conversationId, { skipLeaseDelay: true });
+      drained += more.length;
+      summary.claimed += more.length;
+      ids.push(...more);
     }
   }
   return summary;
@@ -192,7 +221,7 @@ async function processRun(
   leaseFrom: Date,
   leaseMs: number,
   summary: AssistantQueueSummary,
-) {
+): Promise<string | null> {
   const record = await db.assistantRun.findUniqueOrThrow({
     where: { id: runId },
     select: {
@@ -214,16 +243,22 @@ async function processRun(
   if (lease.count === 0) {
     await db.assistantRun.update({
       where: { id: record.id },
-      data: { status: "PENDING", lockedAt: null, attempts: { decrement: 1 }, nextAttemptAt: new Date(now.getTime() + 15_000) },
+      data: { status: "PENDING", lockedAt: null, attempts: { decrement: 1 }, nextAttemptAt: new Date(now.getTime() + BUSY_RETRY_MS) },
     });
     summary.retried += 1;
-    return;
+    return null;
   }
 
   try {
+    // Execução cortada no meio repetidas vezes (ex.: limite de tempo do servidor):
+    // não volta mais para a fila. A equipe assume e o contato é avisado.
+    if (record.attempts > MAX_RUN_ATTEMPTS) {
+      await giveUpInterruptedRun(db, deps, record, now, summary);
+      return record.conversationId;
+    }
     if (record.kind === "FOLLOW_UP" || !record.inboundMessageId || !record.inboundMessage) {
       await executeFollowUp(db, deps, { id: record.id, attempts: record.attempts, conversationId: record.conversationId, createdAt: record.createdAt }, now, summary);
-      return;
+      return record.conversationId;
     }
     const run: LoadedRun = {
       id: record.id,
@@ -235,12 +270,64 @@ async function processRun(
     if (await isSuperseded(db, run, record.inboundMessage.createdAt)) {
       await finishRun(db, run.id, now, run.inboundAt, { status: "SKIPPED", outcome: "SILENT", flags: ["superseded"] });
       summary.skipped += 1;
-      return;
+      return record.conversationId;
     }
     await executeTurn(db, deps, run, now, summary);
   } finally {
     await db.whatsAppConversation.update({ where: { id: record.conversationId }, data: { assistantLockedUntil: null } });
   }
+  return record.conversationId;
+}
+
+async function giveUpInterruptedRun(
+  db: DbClient,
+  deps: AssistantDependencies,
+  record: {
+    id: string;
+    kind: "REPLY" | "FOLLOW_UP";
+    attempts: number;
+    createdAt: Date;
+    conversationId: string;
+    inboundMessageId: string | null;
+    inboundMessage: { createdAt: Date; receivedAt: Date | null } | null;
+  },
+  now: Date,
+  summary: AssistantQueueSummary,
+) {
+  const inboundAt = record.inboundMessage?.receivedAt ?? record.inboundMessage?.createdAt ?? record.createdAt;
+  const flags = ["interrupted"];
+  if (record.kind === "REPLY" && record.inboundMessageId) {
+    const reason = "Falha do atendimento automático (interrompido)";
+    await db.whatsAppConversation.update({
+      where: { id: record.conversationId },
+      data: { mode: "HUMAN", handoffAt: now, handoffReason: reason },
+    });
+    await openTask(db, {
+      kind: "HANDOFF",
+      title: "Atender contato no WhatsApp",
+      details: `${reason}: a mensagem não foi respondida automaticamente.`,
+      conversationId: record.conversationId,
+      dedupeKey: `handoff:${record.conversationId}`,
+    });
+    const config = await getAssistantConfig(db);
+    const run: LoadedRun = {
+      id: record.id,
+      attempts: record.attempts,
+      conversationId: record.conversationId,
+      inboundMessageId: record.inboundMessageId,
+      inboundAt,
+    };
+    flags.push("fallback_handoff");
+    await sendReply(db, deps, run, now, fillHandoffMessage(config), "SYSTEM", flags);
+  }
+  await finishRun(db, record.id, now, inboundAt, {
+    status: "FAILED",
+    outcome: "ERROR",
+    flags,
+    errorCode: "interrupted",
+    errorMessage: "Execução interrompida repetidas vezes.",
+  });
+  summary.failed += 1;
 }
 
 /**
@@ -297,6 +384,27 @@ async function finishRun(
   });
 }
 
+/**
+ * Mensagem do contato mais nova já tratada por outra execução concluída (com ou
+ * sem resposta), até a mensagem que disparou esta. Ver `splitConversation`.
+ */
+async function handledUpTo(db: DbClient, conversationId: string, runId: string, triggerId: string) {
+  const trigger = await db.whatsAppMessage.findUnique({ where: { id: triggerId }, select: { createdAt: true } });
+  if (!trigger) return null;
+  const last = await db.assistantRun.findFirst({
+    where: {
+      conversationId,
+      id: { not: runId },
+      kind: "REPLY",
+      status: "COMPLETED",
+      inboundMessage: { createdAt: { lte: trigger.createdAt } },
+    },
+    orderBy: [{ inboundMessage: { createdAt: "desc" } }, { inboundMessageId: "desc" }],
+    select: { inboundMessage: { select: { id: true, createdAt: true } } },
+  });
+  return last?.inboundMessage ?? null;
+}
+
 /** Mensagens recentes decifradas, separando o histórico das mensagens ainda sem resposta. */
 async function loadConversationText(db: DbClient, conversationId: string, run: LoadedRun, keyring: Keyring | null) {
   const recent = await db.whatsAppMessage.findMany({
@@ -309,19 +417,19 @@ async function loadConversationText(db: DbClient, conversationId: string, run: L
     ...message,
     text: openText(message.body, messageContext(conversationId), keyring) ?? "",
   }));
-  const triggerIndex = chronological.findIndex((message) => message.id === run.inboundMessageId);
-  const upToTrigger = triggerIndex >= 0 ? chronological.slice(0, triggerIndex + 1) : chronological;
-  let start = upToTrigger.length;
-  while (start > 0 && upToTrigger[start - 1]!.direction === "INBOUND") start -= 1;
-  const unanswered = upToTrigger.slice(start).slice(-5);
-  const history: HistoryMessage[] = upToTrigger
-    .slice(0, start)
-    .slice(-HISTORY_LIMIT)
-    .map((message) => ({
-      from: message.direction === "INBOUND" ? "contact" : "clinic",
-      text: maskSensitiveText(message.text).slice(0, 800),
-    }));
-  return { text: unanswered.map((message) => message.text).join("\n").trim(), history };
+  const { history, unanswered } = splitConversation(chronological, {
+    triggerId: run.inboundMessageId,
+    handled: await handledUpTo(db, conversationId, run.id, run.inboundMessageId),
+  });
+  return {
+    text: unanswered.map((message) => message.text).join("\n").trim(),
+    history: history.slice(-HISTORY_LIMIT).map(
+      (message): HistoryMessage => ({
+        from: message.direction === "INBOUND" ? "contact" : "clinic",
+        text: maskSensitiveText(message.text).slice(0, 800),
+      }),
+    ),
+  };
 }
 
 /**
@@ -593,7 +701,7 @@ function readMemory(conversationId: string, stored: string | null, keyring: Keyr
 async function loadAgentConversation(
   db: DbClient,
   conversationId: string,
-  inboundMessageId: string | null,
+  run: { id: string; inboundMessageId: string } | null,
   keyring: Keyring | null,
   historyLimit: number,
   timeZone: string,
@@ -608,34 +716,28 @@ async function loadAgentConversation(
     .reverse()
     .map((message) => ({ ...message, text: openText(message.body, messageContext(conversationId), keyring) ?? "" }))
     .filter((message) => message.text && message.text !== UNREADABLE_TEXT);
-  let upToTrigger = chronological;
-  let start = chronological.length;
-  if (inboundMessageId) {
-    const triggerIndex = chronological.findIndex((message) => message.id === inboundMessageId);
-    if (triggerIndex >= 0) upToTrigger = chronological.slice(0, triggerIndex + 1);
-    start = upToTrigger.length;
-    while (start > 0 && upToTrigger[start - 1]!.direction === "INBOUND") start -= 1;
-  }
-  const unanswered = inboundMessageId ? upToTrigger.slice(start).slice(-5) : [];
-  const history: AgentHistoryMessage[] = upToTrigger
-    .slice(0, start)
-    .slice(-historyLimit)
-    .map((message) => ({
-      from:
-        message.direction === "INBOUND"
-          ? "contact"
-          : message.origin === "ASSISTANT"
-            ? "assistant"
-            : message.origin === "STAFF"
-              ? "team"
-              : "automatic",
-      text: maskSensitiveText(message.text).slice(0, 800),
-      timeLabel: formatShortDateTime(message.createdAt, timeZone),
-    }));
+  const triggerId = run?.inboundMessageId || null;
+  const { history, unanswered } = splitConversation(chronological, {
+    triggerId,
+    handled: run && triggerId ? await handledUpTo(db, conversationId, run.id, triggerId) : null,
+  });
   return {
     text: unanswered.map((message) => message.text).join("\n").trim(),
     maskedMessages: unanswered.map((message) => maskSensitiveText(message.text).slice(0, 2000)),
-    history,
+    history: history.slice(-historyLimit).map(
+      (message): AgentHistoryMessage => ({
+        from:
+          message.direction === "INBOUND"
+            ? "contact"
+            : message.origin === "ASSISTANT"
+              ? "assistant"
+              : message.origin === "STAFF"
+                ? "team"
+                : "automatic",
+        text: maskSensitiveText(message.text).slice(0, 800),
+        timeLabel: formatShortDateTime(message.createdAt, timeZone),
+      }),
+    ),
   };
 }
 
@@ -680,7 +782,7 @@ async function buildAgentInput(
   const loaded = await loadAgentConversation(
     db,
     conversation.id,
-    ctx.run?.inboundMessageId ?? null,
+    ctx.run,
     deps.keyring,
     config.agent.historyMessages,
     deps.timeZone,
@@ -991,9 +1093,33 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
     return upcomingCache;
   }
 
+  /**
+   * Nova tentativa do mesmo turno (falha temporária da IA depois de gravar): a
+   * anotação já feita por esta execução não se repete na linha do tempo do lead.
+   * (A data de criação da execução e a das anotações vêm do mesmo relógio, o do banco.)
+   */
+  async function recordedInThisRun(where: Prisma.InteractionWhereInput): Promise<boolean> {
+    const run = await db.assistantRun.findUnique({ where: { id: ctx.run.id }, select: { createdAt: true } });
+    if (!run) return false;
+    const found = await db.interaction.findFirst({ where: { ...where, authorId: actor.id, createdAt: { gte: run.createdAt } }, select: { id: true } });
+    return found !== null;
+  }
+
   /** O assistente só age sobre agendamentos do próprio contato. */
   async function ownsAppointment(appointmentId: string) {
     return (await listUpcoming()).some((item) => item.id === appointmentId);
+  }
+
+  /**
+   * Turno repetido depois de a ação já ter sido gravada (processo cortado entre
+   * gravar o agendamento e salvar o estado da conversa): a confirmação chega de
+   * novo com a mesma ação pendente. O que já está feito conta como concluído —
+   * sem agendar duas vezes nem responder "horário ocupado" pelo próprio horário.
+   */
+  async function ownerAppointment(appointmentId: string) {
+    const owner = subject();
+    if (!owner) return null;
+    return db.appointment.findFirst({ where: { id: appointmentId, ...owner }, select: { status: true, startsAt: true } });
   }
 
   function toPortResult(error: unknown): PortResult {
@@ -1153,6 +1279,11 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
       // O retorno só pode ser de um paciente deste contato (o serviço confere de novo).
       const returnId = options?.returnId && owner.patientId ? options.returnId : undefined;
       const startsAt = new Date(slot.startsAt);
+      const alreadyBooked = await db.appointment.findFirst({
+        where: { ...owner, professionalId: slot.professionalId, startsAt, status: { in: ["SCHEDULED", "CONFIRMED"] } },
+        select: { id: true },
+      });
+      if (alreadyBooked) return { ok: true };
       if (startsAt.getTime() < now.getTime() + config.booking.minNoticeHours * 60 * 60_000) {
         return { ok: false, reason: "conflict" };
       }
@@ -1185,6 +1316,10 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
     listUpcomingAppointments: listUpcoming,
 
     async reschedule(appointmentId, slot) {
+      const existing = await ownerAppointment(appointmentId);
+      if (existing && ["SCHEDULED", "CONFIRMED"].includes(existing.status) && existing.startsAt.getTime() === new Date(slot.startsAt).getTime()) {
+        return { ok: true };
+      }
       if (!(await ownsAppointment(appointmentId))) return { ok: false, reason: "error" };
       try {
         await rescheduleAppointment(
@@ -1207,6 +1342,7 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
     },
 
     async cancelAppointment(appointmentId) {
+      if ((await ownerAppointment(appointmentId))?.status === "CANCELLED") return { ok: true };
       if (!(await ownsAppointment(appointmentId))) return { ok: false, reason: "error" };
       try {
         await changeAppointmentStatus(
@@ -1361,6 +1497,8 @@ ${maskSensitiveText(summary)}` : reason).slice(0, 500),
     async addLeadNote(note) {
       const leadId = ctx.conversation.leadId;
       if (!leadId || ctx.conversation.patientId) return false;
+      const content = `Observação do assistente virtual: ${note}`.slice(0, 2000);
+      if (await recordedInThisRun({ leadId, type: "NOTE", content })) return true;
       await addLeadInteraction(
         db,
         actor,
@@ -1368,7 +1506,7 @@ ${maskSensitiveText(summary)}` : reason).slice(0, 500),
         {
           type: "NOTE",
           direction: undefined,
-          content: `Observação do assistente virtual: ${note}`.slice(0, 2000),
+          content,
           occurredDate: undefined,
           occurredTime: undefined,
           nextActionDate: undefined,
@@ -1383,6 +1521,10 @@ ${maskSensitiveText(summary)}` : reason).slice(0, 500),
     async registerOpportunity({ nextStep, interest, summary }) {
       const leadId = ctx.conversation.leadId;
       if (!leadId) return false;
+      // O resumo é reescrito pela IA a cada tentativa: a marca é o início fixo do texto.
+      if (await recordedInThisRun({ leadId, type: "WHATSAPP", content: { startsWith: "Atendimento pelo assistente virtual (WhatsApp)." } })) {
+        return true;
+      }
       const stepLabel = { schedule: "quer agendar", team_contact: "pediu contato da equipe", thinking: "ficou de pensar" }[nextStep];
       // Interação de WhatsApp: o lead passa de "Novo" para "Em atendimento".
       await addLeadInteraction(

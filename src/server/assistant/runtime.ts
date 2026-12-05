@@ -55,7 +55,8 @@ export function createAgentRuntime(env: ServerEnv): AgentRuntime | null {
     maxOutputTokens: env.AI_MAX_OUTPUT_TOKENS,
     callTimeoutMs: env.AI_TIMEOUT_MS,
     turnTimeoutMs: env.AI_TURN_TIMEOUT_MS,
-    limiter: createConcurrencyLimiter(env.AI_MAX_CONCURRENCY),
+    // Vaga presa por uma chamada cortada volta depois do tempo limite da chamada + folga.
+    limiter: createConcurrencyLimiter(env.AI_MAX_CONCURRENCY, { maxHoldMs: env.AI_TIMEOUT_MS + 30_000 }),
   };
 }
 

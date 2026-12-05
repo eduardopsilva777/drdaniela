@@ -578,16 +578,21 @@ export class AgentToolbox {
     if (procedure) this.state.procedureId ??= procedure.id;
     const wasKnown = this.context.contactKind === "lead" || this.done.leadRegistered;
     this.done.leadRegistered = true;
-    const duplicates = await this.ports.countPossibleDuplicates(name);
-    if (duplicates > 0) {
-      await this.ports.createStaffTask({
-        title: `Possível cadastro duplicado: ${name.split(" ")[0]}`,
-        details: "Lead do WhatsApp com o mesmo nome de outro cadastro e telefone diferente. Confira e unifique se for a mesma pessoa.",
-        urgent: false,
-        dedupeKey: `duplicate:${this.context.conversationId}`,
-      });
+    // Cadastro novo: a equipe é avisada de um possível duplicado (mesmo nome,
+    // outro telefone). Só uma vez por conversa e sem contar ao modelo — a
+    // ferramenta não pode virar consulta de "fulana é cliente da clínica?".
+    if (!wasKnown && !this.state.duplicateChecked) {
+      this.state.duplicateChecked = true;
+      if ((await this.ports.countPossibleDuplicates(name)) > 0) {
+        await this.ports.createStaffTask({
+          title: `Possível cadastro duplicado: ${name.split(" ")[0]}`,
+          details: "Lead do WhatsApp com o mesmo nome de outro cadastro e telefone diferente. Confira e unifique se for a mesma pessoa.",
+          urgent: false,
+          dedupeKey: `duplicate:${this.context.conversationId}`,
+        });
+      }
     }
-    return ok({ status: wasKnown ? "atualizado" : "cadastrado", ...(duplicates > 0 ? { possivel_duplicidade: "equipe avisada" } : {}) });
+    return ok({ status: wasKnown ? "atualizado" : "cadastrado" });
   }
 
   private async updateLead(input: { interest: string; preferred_period: string; note: string }): Promise<ToolOutcome> {
