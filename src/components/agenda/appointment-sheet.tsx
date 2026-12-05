@@ -355,7 +355,13 @@ function EditForm({
       }}
     >
       <FormField label="Profissional" htmlFor="edit-professional" error={error("professionalId")}>
-        <FormSelect id="edit-professional" name="professionalId" defaultValue={item.professional.id} options={professionals} />
+        <FormSelect
+          id="edit-professional"
+          name="professionalId"
+          defaultValue={item.professional.id}
+          options={professionals}
+          invalid={Boolean(error("professionalId"))}
+        />
       </FormField>
       <FormField label="Procedimento" htmlFor="edit-procedure" optional error={error("procedureId")}>
         <FormSelect
@@ -364,6 +370,7 @@ function EditForm({
           defaultValue={item.procedure?.id}
           emptyLabel="Avaliação / sem procedimento"
           options={procedureOptions}
+          invalid={Boolean(error("procedureId"))}
         />
       </FormField>
       <FormField label="Observações" htmlFor="edit-notes" optional error={error("notes")}>

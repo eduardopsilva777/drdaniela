@@ -7,13 +7,13 @@ import { newPasswordSchema } from "@/lib/validation/auth";
 import type { StaffInput, StaffUpdateInput } from "@/lib/validation/users";
 import { recordAudit } from "@/server/audit";
 import {
-  checkLoginThrottle,
   DEFAULT_LOGIN_THROTTLE_POLICY,
-  recordLoginAttempt,
+  markLoginAttemptSucceeded,
+  reserveLoginAttempt,
   type LoginThrottlePolicy,
 } from "@/server/auth/login-throttle";
 import { hashPassword, verifyPassword } from "@/server/auth/password";
-import { invalidateUserSessions } from "@/server/auth/session-store";
+import { createSession, invalidateUserSessions, type CreatedSession, type SessionPolicy } from "@/server/auth/session-store";
 import type { DbClient, DbExecutor } from "@/server/db/prisma";
 import { DomainError, isUniqueViolation, NotFoundError } from "@/server/errors";
 
@@ -144,22 +144,23 @@ export async function resetStaffPassword(db: DbClient, actor: Actor, userId: str
 /**
  * A própria pessoa troca a senha (obrigatório após senha provisória). Confere a
  * senha atual — com o mesmo limite de tentativas do login, para uma sessão
- * sequestrada não servir de atalho para adivinhar a senha — e encerra as
- * demais sessões, mantendo a atual.
+ * sequestrada não servir de atalho para adivinhar a senha — e encerra todas
+ * as sessões, inclusive a atual: devolve uma sessão nova (novo token), que a
+ * action grava no cookie. Assim um token antigo, vazado ou não, deixa de valer.
  */
 export async function changeOwnPassword(
   db: DbClient,
   actor: Actor,
   input: { currentPassword: string; newPassword: string },
-  currentSessionId: string,
-  now: Date = new Date(),
-  throttle: LoginThrottlePolicy = DEFAULT_LOGIN_THROTTLE_POLICY,
-) {
+  options: { sessionPolicy: SessionPolicy; now?: Date; throttle?: LoginThrottlePolicy },
+): Promise<CreatedSession> {
+  const now = options.now ?? new Date();
+  const throttle = options.throttle ?? DEFAULT_LOGIN_THROTTLE_POLICY;
   const user = await db.user.findUnique({ where: { id: actor.id }, select: { id: true, email: true, passwordHash: true } });
   if (!user) throw new NotFoundError("Conta");
   const ipAddress = actor.ipAddress ?? null;
 
-  const decision = await checkLoginThrottle(db, { email: user.email, ipAddress }, throttle, now);
+  const decision = await reserveLoginAttempt(db, { email: user.email, ipAddress }, throttle, now);
   if (!decision.allowed) {
     const minutes = Math.ceil(decision.retryAfterSeconds / 60);
     throw new DomainError(
@@ -168,19 +169,19 @@ export async function changeOwnPassword(
     );
   }
   if (!(await verifyPassword(user.passwordHash, input.currentPassword))) {
-    // Conta como tentativa de autenticação sem sucesso (vale também para o login).
-    await db.$transaction(async (tx) => {
-      await recordLoginAttempt(tx, { email: user.email, ipAddress, success: false }, now);
-      await recordAudit(tx, {
-        ...auditContext(actor),
-        action: "user.password.change.failure",
-        entityType: "user",
-        entityId: actor.id,
-      });
+    // Já contou como tentativa sem sucesso na reserva (vale também para o login).
+    await recordAudit(db, {
+      ...auditContext(actor),
+      action: "user.password.change.failure",
+      entityType: "user",
+      entityId: actor.id,
     });
     const message = "Senha atual incorreta.";
     throw new DomainError(message, { code: "wrong_password", fieldErrors: { currentPassword: [message] } });
   }
+  // A senha atual confere: a tentativa reservada passa a contar como sucesso,
+  // mesmo que a nova senha seja recusada logo abaixo.
+  await markLoginAttemptSucceeded(db, decision.attemptId);
   const parsed = newPasswordSchema.safeParse(input.newPassword);
   if (!parsed.success) {
     throw new DomainError("Escolha outra senha.", { fieldErrors: { newPassword: parsed.error.issues.map((issue) => issue.message) } });
@@ -191,19 +192,25 @@ export async function changeOwnPassword(
   }
 
   const passwordHash = await hashPassword(input.newPassword);
-  await db.$transaction(async (tx) => {
-    await recordLoginAttempt(tx, { email: user.email, ipAddress, success: true }, now);
+  return db.$transaction(async (tx) => {
     await tx.user.update({
       where: { id: actor.id },
       data: { passwordHash, passwordChangedAt: now, mustChangePassword: false },
     });
-    const closed = await tx.session.deleteMany({ where: { userId: actor.id, id: { not: currentSessionId } } });
+    const closedSessions = await invalidateUserSessions(tx, actor.id);
+    const session = await createSession(
+      tx,
+      { userId: actor.id, ipAddress, userAgent: actor.userAgent ?? null },
+      options.sessionPolicy,
+      now,
+    );
     await recordAudit(tx, {
       ...auditContext(actor),
       action: "user.password.change",
       entityType: "user",
       entityId: actor.id,
-      metadata: { closedSessions: closed.count },
+      metadata: { closedSessions },
     });
+    return session;
   });
 }

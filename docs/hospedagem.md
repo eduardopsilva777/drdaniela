@@ -21,8 +21,7 @@
 | `npm run cf:build` | Qualquer um (Docker) | Build + empacotamento de teste; mostra o tamanho do pacote. |
 | `npm run cf:deploy` | Quem tem login no Cloudflare (Docker) | Build + publicação. Usa o login do `npx wrangler login` desta máquina ou `CLOUDFLARE_API_TOKEN`. |
 | `npm run cf:secrets` | Responsável pela clínica | Cria `CRON_SECRET` e `DATA_ENCRYPTION_KEY` se faltarem. A chave aparece **uma vez**. Nunca troca uma chave existente (troca é com `npm run data:rotate-key`). |
-
-Migrações novas em produção: rode `npm run cf:setup` de novo (pula o Hyperdrive, aplica o que faltar e pede o e-mail do administrador; um e-mail já cadastrado é recusado sem mudar nada).
+| `npm run cf:migrate` | Quem tem a senha do banco | Só aplica as migrações novas no Supabase (senha pedida sem eco). Rode **antes** do `cf:deploy` de uma versão que precise delas. |
 
 ### O que o build do Cloudflare muda (só no contêiner)
 
@@ -30,19 +29,22 @@ Migrações novas em produção: rode `npm run cf:setup` de novo (pula o Hyperdr
 
 1. **Prisma no formato do Workers** (`runtime = "cloudflare"`). No Node continua o padrão.
 2. **Motor de consultas do Prisma como pacote externo** (`@clinni/prisma-query-compiler`). Carregado pelo Turbopack, o `.wasm` fazia o rastreio abranger o projeto inteiro e o OpenNext embutia todo `.wasm` do `node_modules` (CLI do Prisma, PGlite…): 20 MiB comprimidos. Agora: ~4,7 MiB (limite do plano pago: 10 MiB; do gratuito: 3 MiB).
-3. **Sem Cache Components / pré-renderização parcial.** O OpenNext roda o Next em *minimal mode*: uma página parcialmente pré-renderizada volta só com a casca estática (`x-nextjs-postponed`) e o restante não é completado — o formulário de login ficava em esqueleto. Sem PPR, cada página é renderizada inteira na hora.
+3. **Argon2id (senhas) com WebAssembly pré-compilado** (`scripts/cloudflare-hash-wasm.mjs`). O hash-wasm compila o WebAssembly na hora, o que o Workers proíbe (todo login falhava). O build extrai os módulos `argon2` e `blake2b` para arquivos `.wasm` (pacote `@clinni/hash-wasm-modules`), que `cloudflare/worker.mjs` importa e entrega ao hash-wasm.
+4. **Sem Cache Components / pré-renderização parcial.** O OpenNext roda o Next em *minimal mode*: uma página parcialmente pré-renderizada volta só com a casca estática (`x-nextjs-postponed`) e o restante não é completado — o formulário de login ficava em esqueleto. Sem PPR, cada página é renderizada inteira na hora.
 
 Outros ajustes:
 
 - **Build em Linux (Docker):** no Windows o OpenNext falha ao criar symlinks, e o pacote guarda caminhos absolutos do Linux, então empacotar e publicar também acontecem no contêiner.
 - **`no_handle_cross_request_promise_resolution`** nas `compatibility_flags`: o padrão novo do Workers descarta promessas resolvidas fora da requisição que as criou.
+- **Hyperdrive sem cache de consultas** (`--caching-disabled`): com cache, leituras logo após uma escrita podiam vir com até ~75 s de atraso.
+- **IP do cliente:** no Workers vem do `CF-Connecting-IP` (a borda do Cloudflare sobrescreve); o limite de tentativas por IP fica sempre ativo lá.
 - **Cache de páginas:** `open-next.config.ts` usa o cache de *static assets* (só o que foi pré-renderizado no build, sem revalidação), sem interceptação.
 
 ### Limites conhecidos
 
 - **`after()` vira `waitUntil`: no máximo 30 s depois da resposta.** O assistente com IA deve rodar pela fila (cron), não depender de `after()`.
-- **Argon2 em WebAssembly** ocupa CPU do isolate a cada login (ver abaixo). O plano gratuito (10 ms de CPU) não comporta; o pago sim.
-- **Uma clínica por enquanto:** várias clínicas precisam de domínio próprio com subdomínios (`CLINNI_BASE_DOMAIN`, [multi-clinica.md](multi-clinica.md)).
+- **Argon2 em WebAssembly** ocupa CPU a cada login: medido em produção, ~170–560 ms por tentativa (sem corte do Cloudflare). O limite por IP segura abuso.
+- **Uma clínica por enquanto:** várias clínicas precisam de domínio próprio com subdomínios (`CLINNI_BASE_DOMAIN`, [multi-clinica.md](multi-clinica.md)) **e** de ajuste no código para o Workers: o cadastro de clínicas usa uma conexão global a partir do `DATABASE_URL`, o que o Workers não permite (precisa passar a usar o Hyperdrive por requisição).
 
 ## Histórico: primeira tentativa (04/11/2026)
 

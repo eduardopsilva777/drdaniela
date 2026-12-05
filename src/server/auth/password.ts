@@ -30,13 +30,15 @@ export async function hashPassword(password: string): Promise<string> {
   });
 }
 
+/** Formato PHC do Argon2 (`$argon2id$v=19$m=…,t=…,p=…$sal$hash`). */
+const ARGON2_HASH_FORMAT = /^\$argon2(?:id|i|d)\$v=19\$m=\d+,t=\d+,p=\d+\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$/;
+
 export async function verifyPassword(passwordHash: string, password: string): Promise<boolean> {
-  try {
-    return await argon2Verify({ password, hash: passwordHash });
-  } catch {
-    // Hash malformado ou de outro algoritmo: trata como senha incorreta.
-    return false;
-  }
+  // Hash malformado ou de outro algoritmo: senha incorreta. Qualquer outra
+  // falha (ex.: WebAssembly indisponível no servidor) sobe como erro — antes
+  // virava "senha incorreta" e ainda contava para o bloqueio da conta.
+  if (!password || !ARGON2_HASH_FORMAT.test(passwordHash)) return false;
+  return argon2Verify({ password, hash: passwordHash });
 }
 
 /** Indica se o hash foi gerado com parâmetros mais fracos que os atuais. */

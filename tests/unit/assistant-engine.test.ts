@@ -144,6 +144,32 @@ describe("descadastro e atendimento humano", () => {
     expect(calls.handoff).toBeUndefined();
   });
 
+  it("urgência de saúde com a equipe atendendo: tarefa urgente sempre, aviso de segurança no máximo a cada 6 horas", async () => {
+    const { ports, calls } = makePorts();
+    const [first, second] = await converse(
+      ["fiz preenchimento ontem e a pele ficou branca e fria", "estou com falta de ar agora"],
+      { ports, mode: "HUMAN" },
+    );
+    expect(first).toMatchObject({ outcome: "HANDOFF", reply: DEFAULT_ASSISTANT_CONFIG.messages.urgentHealth });
+    expect(first!.flags).toEqual(expect.arrayContaining(["urgent_health", "human_mode"]));
+    expect(first!.state.urgentNoticeAt).toBe(NOW.toISOString());
+    // Segunda mensagem urgente logo depois: a equipe é acionada de novo, sem repetir o texto.
+    expect(second).toMatchObject({ outcome: "SILENT", reply: null });
+    expect(calls.handoff).toEqual([
+      ["Possível urgência de saúde relatada pelo contato", { urgent: true }],
+      ["Possível urgência de saúde relatada pelo contato", { urgent: true }],
+    ]);
+  });
+
+  it("urgência passa à frente de uma etapa pendente (confirmação de horário)", async () => {
+    const { ports, calls } = makePorts();
+    const state: AssistantState = { ...initialAssistantState(), flow: "booking", step: "confirm_slot", selectedSlot: SLOTS[0]! };
+    const [result] = await converse(["sim, mas to com a garganta fechando depois do botox"], { ports, state });
+    expect(result).toMatchObject({ outcome: "HANDOFF", reply: DEFAULT_ASSISTANT_CONFIG.messages.urgentHealth });
+    expect(result!.state.step).toBeNull();
+    expect(calls.book).toBeUndefined();
+  });
+
   it("VOLTAR reativa as mensagens", async () => {
     const { ports, calls } = makePorts();
     const [result] = await converse(["voltar"], { ports });

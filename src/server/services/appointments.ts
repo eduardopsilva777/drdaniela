@@ -12,7 +12,7 @@ import type {
 } from "@/lib/validation/appointments";
 import { recordAudit } from "@/server/audit";
 import type { DbClient, DbExecutor } from "@/server/db/prisma";
-import { DomainError, isConstraintViolation, NotFoundError, retryOnWriteConflict } from "@/server/errors";
+import { DomainError, isConstraintViolation, isUniqueViolation, NotFoundError, retryOnWriteConflict } from "@/server/errors";
 
 import { linkReturnToAppointment, onAppointmentStatusChanged, type CareClock } from "./care-plan";
 import { assertPermission, auditContext, type Actor } from "./context";
@@ -233,6 +233,10 @@ export async function createAppointment(db: DbClient, actor: Actor, input: Appoi
     } catch (error) {
       if (isConstraintViolation(error, "appointments_no_overlap")) {
         throw conflictError(await findConflict(db, input.professionalId, startsAt, endsAt), clock.timeZone);
+      }
+      // Duas remarcações simultâneas do mesmo agendamento: só a primeira vale.
+      if (input.rescheduledFromId && (isUniqueViolation(error, "rescheduled_from_id") || isUniqueViolation(error, "rescheduledFromId"))) {
+        throw new DomainError("Este agendamento já foi remarcado.");
       }
       throw error;
     }

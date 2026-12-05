@@ -77,14 +77,6 @@ export function AppointmentFormDialog({
 }) {
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
-  const setOpen = (next: boolean) => {
-    if (controlledOpen === undefined) setInternalOpen(next);
-    onOpenChange?.(next);
-  };
-
-  const { run, pending, fieldErrors, reset } = useAction(createAppointmentAction, { onSuccess: () => setOpen(false) });
-  useResetOnHide(() => setInternalOpen(false));
-  const error = (field: string) => firstFieldError(fieldErrors, field);
 
   const initialProcedure = defaults.procedureId ?? "";
   const [kind, setKind] = useState<"patient" | "lead">(fixedSubject?.kind ?? "patient");
@@ -114,8 +106,7 @@ export function AppointmentFormDialog({
     };
   }, [open, patientId, defaults.rescheduledFromId]);
 
-  function resetForm() {
-    reset();
+  function resetFields() {
     setKind(fixedSubject?.kind ?? "patient");
     setSubject(null);
     setProcedureId(initialProcedure);
@@ -125,6 +116,27 @@ export function AppointmentFormDialog({
     setReturnId(defaults.returnId ?? "");
     setReturns([]);
   }
+
+  // Todo fechamento limpa o formulário: o Radix não chama `onOpenChange` quando o
+  // código fecha o diálogo (Cancelar, após salvar), e o paciente anterior ficava escolhido.
+  function changeOpen(next: boolean) {
+    if (controlledOpen === undefined) setInternalOpen(next);
+    onOpenChange?.(next);
+    if (!next) resetFields();
+  }
+
+  // Sucesso já limpa os erros da action.
+  const { run, pending, fieldErrors, reset } = useAction(createAppointmentAction, { onSuccess: () => changeOpen(false) });
+  const setOpen = (next: boolean) => {
+    changeOpen(next);
+    if (!next) reset();
+  };
+  useResetOnHide(() => {
+    setInternalOpen(false);
+    reset();
+    resetFields();
+  });
+  const error = (field: string) => firstFieldError(fieldErrors, field);
 
   function chooseProcedure(value: string) {
     setProcedureId(value);
@@ -143,13 +155,7 @@ export function AppointmentFormDialog({
     defaults.professionalId ?? (professionals.length === 1 ? professionals[0]!.value : undefined);
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) resetForm();
-      }}
-    >
+    <Dialog open={open} onOpenChange={setOpen}>
       {trigger ? <DialogTrigger asChild>{trigger}</DialogTrigger> : null}
       <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
@@ -234,6 +240,8 @@ export function AppointmentFormDialog({
                 value={returnId}
                 onValueChange={chooseReturn}
                 emptyLabel="Não vincular"
+                invalid={Boolean(error("returnId"))}
+                hasDescription
                 options={returns.map((item) => ({ value: item.id, label: `${item.title} · previsto ${item.dueLabel}` }))}
               />
             </FormField>
@@ -248,6 +256,7 @@ export function AppointmentFormDialog({
                 onValueChange={chooseProcedure}
                 emptyLabel="Avaliação / sem procedimento"
                 options={procedures}
+                invalid={Boolean(error("procedureId"))}
               />
             </FormField>
             <FormField label="Profissional" htmlFor="appointment-professional" error={error("professionalId")}>

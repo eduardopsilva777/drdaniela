@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { hasPermission } from "@/lib/auth/permissions";
 import { dateKeyOf, dbDateToKey, formatKeyDate, todayKey } from "@/lib/datetime";
-import { formatShortDateTime } from "@/lib/format";
+import { formatDays, formatShortDateTime } from "@/lib/format";
 import {
   MESSAGE_STATUS_LABELS,
   PROTOCOL_ANCHOR_LABELS,
@@ -124,18 +124,21 @@ async function ReturnsTab({ filters, user }: { filters: ReturnFilters; user: Ses
 
   return (
     <div className="space-y-4">
-      <dl className="grid gap-3 sm:grid-cols-3">
+      {/* Lista de links (e não `dl`): link não pode envolver termo e definição. */}
+      <ul className="grid gap-3 sm:grid-cols-3">
         {[
           { label: "Atrasados", value: counts.overdue, href: "/protocolos?situacao=atrasados", tone: counts.overdue > 0 ? "text-destructive" : "text-foreground" },
           { label: `Próximos ${UPCOMING_DAYS} dias`, value: counts.upcoming, href: "/protocolos?situacao=proximos", tone: "text-foreground" },
           { label: "Pendentes ao todo", value: counts.open, href: "/protocolos", tone: "text-foreground" },
         ].map((item) => (
-          <Link key={item.label} href={item.href} className="rounded-xl border border-border bg-card px-[1.125rem] py-4 transition-colors hover:border-primary/40">
-            <dt className="text-sm text-muted-foreground">{item.label}</dt>
-            <dd className={cn("mt-1 text-metric tabular-nums", item.tone)}>{item.value}</dd>
-          </Link>
+          <li key={item.label}>
+            <Link href={item.href} className="block rounded-xl border border-border bg-card px-[1.125rem] py-4 transition-colors hover:border-primary/40">
+              <span className="block text-sm text-muted-foreground">{item.label}</span>
+              <span className={cn("mt-1 block text-metric tabular-nums", item.tone)}>{item.value}</span>
+            </Link>
+          </li>
         ))}
-      </dl>
+      </ul>
 
       <div className="flex flex-wrap items-center gap-2.5">
         <SearchFilter placeholder="Buscar paciente por nome ou telefone" label="Buscar retornos por paciente" className="w-full sm:w-80" />
@@ -314,7 +317,7 @@ async function RemindersTab({ filters, user }: { filters: ReturnFilters; user: S
                     <p className="text-sm text-foreground/85">
                       {reminder.channel === "TASK" ? "Tarefa da equipe · " : ""}
                       {reminder.followUpRule
-                        ? `Acompanhamento (${reminder.followUpRule.daysBefore} dia(s) antes)`
+                        ? `Acompanhamento (${formatDays(reminder.followUpRule.daysBefore)} antes)`
                         : REMINDER_KIND_LABELS[reminder.kind]}
                       {reminder.procedure ? <span className="text-muted-foreground"> · {reminder.procedure.name}</span> : null}
                       {reminder.return ? (
@@ -449,7 +452,7 @@ async function CatalogTab({ user, includeInactive }: { user: SessionUser; includ
               {protocol.description ? <p className="mt-3 text-sm text-foreground/85">{protocol.description}</p> : null}
               {protocol.durationDays ? (
                 <p className="mt-2 text-xs text-muted-foreground tabular-nums">
-                  Ciclo de {protocol.durationDays} dias (definido pela profissional)
+                  Ciclo de {formatDays(protocol.durationDays)} (definido pela profissional)
                 </p>
               ) : null}
               <ol className="mt-4 space-y-2 border-l border-border pl-4">
@@ -458,7 +461,7 @@ async function CatalogTab({ user, includeInactive }: { user: SessionUser; includ
                     <span className="text-foreground">{step.label}</span>
                     <span className="text-muted-foreground tabular-nums">
                       {" "}
-                      · {step.offsetDays} dias {PROTOCOL_ANCHOR_LABELS[step.relativeTo]}
+                      · {formatDays(step.offsetDays)} {PROTOCOL_ANCHOR_LABELS[step.relativeTo]}
                     </span>
                   </li>
                 ))}
@@ -472,7 +475,7 @@ async function CatalogTab({ user, includeInactive }: { user: SessionUser; includ
                     {protocol.followUpRules.map((rule) => (
                       <li key={rule.id}>
                         <span className="text-foreground/85 tabular-nums">
-                          {rule.daysBefore === 0 ? "No dia" : `${rule.daysBefore} dia(s) antes`}
+                          {rule.daysBefore === 0 ? "No dia" : `${formatDays(rule.daysBefore)} antes`}
                         </span>
                         {" · "}
                         {rule.action === "MESSAGE"

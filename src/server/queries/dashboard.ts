@@ -24,7 +24,7 @@ export async function getOperationalSnapshot(now: Date, today: DateKey, timeZone
   const todayDate = dateKeyToDbDate(today);
   const weekAhead = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
 
-  const [todayAppointments, upcomingCount, pendingReturns, overdueReturns, overdueList, activePatients, leadsByStatus] =
+  const [todayAppointments, todayByStatus, upcomingCount, pendingReturns, overdueReturns, overdueList, activePatients, leadsByStatus] =
     await Promise.all([
       db.appointment.findMany({
         where: { startsAt: { gte: day.start, lt: day.end }, status: { not: "CANCELLED" } },
@@ -40,6 +40,12 @@ export async function getOperationalSnapshot(now: Date, today: DateKey, timeZone
           procedure: { select: { name: true, color: true } },
           professional: { select: { name: true } },
         },
+      }),
+      // Totais do dia contados à parte: a lista acima para em 30.
+      db.appointment.groupBy({
+        by: ["status"],
+        where: { startsAt: { gte: day.start, lt: day.end }, status: { not: "CANCELLED" } },
+        _count: { _all: true },
       }),
       db.appointment.count({ where: { startsAt: { gte: now, lt: weekAhead }, status: { in: ["SCHEDULED", "CONFIRMED"] } } }),
       db.patientReturn.count({ where: { status: "PENDING" } }),
@@ -61,6 +67,8 @@ export async function getOperationalSnapshot(now: Date, today: DateKey, timeZone
 
   return {
     todayAppointments,
+    todayCount: todayByStatus.reduce((total, row) => total + row._count._all, 0),
+    todayConfirmed: todayByStatus.find((row) => row.status === "CONFIRMED")?._count._all ?? 0,
     upcomingCount,
     pendingReturns,
     overdueReturns,

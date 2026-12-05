@@ -547,7 +547,13 @@ export async function linkReturnToAppointment(
   if (patientReturn.status !== "PENDING" && patientReturn.status !== "MISSED") {
     throw new DomainError("Este retorno já está agendado ou resolvido.");
   }
-  await tx.patientReturn.update({ where: { id: returnId }, data: { status: "SCHEDULED", appointmentId: appointment.id, resolvedAt: null } });
+  // Atualização condicional: dois agendamentos simultâneos não "ganham" o mesmo
+  // retorno (o segundo veria o status já mudado e recebe a mensagem acima).
+  const claimed = await tx.patientReturn.updateMany({
+    where: { id: returnId, status: { in: ["PENDING", "MISSED"] } },
+    data: { status: "SCHEDULED", appointmentId: appointment.id, resolvedAt: null },
+  });
+  if (claimed.count === 0) throw new DomainError("Este retorno já está agendado ou resolvido.");
   // O lembrete do agendamento substitui o lembrete do retorno.
   await cancelPendingReminders(tx, { returnId }, "Retorno agendado.", now);
 }

@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useAction } from "@/hooks/use-action";
+import { firstFieldError } from "@/lib/action-result";
 import {
   FORMALITY_LABELS,
   FORMALITY_LEVELS,
@@ -91,6 +92,22 @@ const PERSONA_FIELDS: Array<{ key: Exclude<keyof AssistantPersona, "formality">;
 ];
 const FIELD_OPTIONS: SelectOption[] = QUALIFICATION_FIELDS.map((value) => ({ value, label: QUALIFICATION_FIELD_LABELS[value] }));
 
+/** Seção de cada chave da configuração, para apontar onde está um valor recusado pelo servidor. */
+const SECTION_LABELS: Record<string, string> = {
+  enabled: "Geral",
+  assistantName: "Geral",
+  clinicName: "Geral",
+  teamHoursText: "Geral",
+  persona: "Personalidade e objetivos",
+  agent: "IA conversacional e recuperação de oportunidades",
+  messages: "Mensagens",
+  qualification: "Perguntas de qualificação",
+  askReminderConsent: "Agendamento pelo assistente",
+  booking: "Agendamento pelo assistente",
+  proactive: "Mensagens iniciadas pela clínica",
+  limits: "Proteções",
+};
+
 function NumberField({
   id,
   label,
@@ -150,7 +167,13 @@ export function AssistantSettingsForm({
   engine: "agent" | "guided" | "rules" | "disabled";
 }) {
   const [config, setConfig] = useState<AssistantConfig>(initial);
-  const { run, pending } = useAction(saveAssistantSettingsAction);
+  const { run, pending, fieldErrors } = useAction(saveAssistantSettingsAction);
+  const error = (field: string) => firstFieldError(fieldErrors, field);
+  // Erros de validação chegam pela chave de primeiro nível (ex.: "agent"); os de
+  // regra, pelo caminho do campo (ex.: "booking.procedureId"), mostrados no lugar.
+  const sectionErrors = [
+    ...new Set(Object.keys(fieldErrors ?? {}).filter((key) => !key.includes(".")).map((key) => SECTION_LABELS[key] ?? key)),
+  ];
 
   const update = <K extends keyof AssistantConfig>(key: K, value: AssistantConfig[K]) => setConfig((current) => ({ ...current, [key]: value }));
   const updateBooking = <K extends keyof AssistantConfig["booking"]>(key: K, value: AssistantConfig["booking"][K]) =>
@@ -461,22 +484,36 @@ export function AssistantSettingsForm({
             Permitir que o assistente agende, remarque e cancele
           </label>
           <div className="grid gap-4 sm:grid-cols-2">
-            <FormField label="Procedimento agendado pelo assistente" htmlFor="settings-booking-procedure" description="Ex.: avaliação. A duração vem do cadastro do procedimento.">
+            <FormField
+              label="Procedimento agendado pelo assistente"
+              htmlFor="settings-booking-procedure"
+              error={error("booking.procedureId")}
+              description="Ex.: avaliação. A duração vem do cadastro do procedimento."
+            >
               <FormSelect
                 id="settings-booking-procedure"
                 name="bookingProcedure"
                 value={config.booking.procedureId ?? ""}
                 options={procedures}
                 emptyLabel="Nenhum"
+                invalid={Boolean(error("booking.procedureId"))}
+                hasDescription
                 onValueChange={(value) => updateBooking("procedureId", value || null)}
               />
             </FormField>
             <fieldset className="space-y-2">
               <legend className="mb-1 text-[0.8125rem] font-medium">Profissionais com agenda aberta ao assistente</legend>
               {professionals.length === 0 ? <p className="text-xs text-muted-foreground">Nenhuma profissional ativa.</p> : null}
+              {error("booking.professionalIds") ? (
+                <p id="settings-booking-professionals-error" className="text-xs text-destructive">
+                  {error("booking.professionalIds")}
+                </p>
+              ) : null}
               {professionals.map((professional) => (
                 <label key={professional.value} className="flex items-center gap-2 text-sm text-foreground">
                   <Checkbox
+                    aria-invalid={error("booking.professionalIds") ? true : undefined}
+                    aria-describedby={error("booking.professionalIds") ? "settings-booking-professionals-error" : undefined}
                     checked={config.booking.professionalIds.includes(professional.value)}
                     onCheckedChange={(checked) =>
                       updateBooking(
@@ -624,6 +661,11 @@ export function AssistantSettingsForm({
         </Section>
       </fieldset>
 
+      {sectionErrors.length ? (
+        <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive-subtle px-3 py-2 text-sm text-destructive">
+          Há valores fora do permitido em: {sectionErrors.join(", ")}. Revise e salve de novo.
+        </p>
+      ) : null}
       {!readOnly ? (
         <div className="sticky bottom-4 flex justify-end">
           <Button type="submit" disabled={pending} className="shadow-lg">

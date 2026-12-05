@@ -134,4 +134,24 @@ describe("login com e-mail e senha", () => {
     );
     expect(otherIp.ok).toBe(true);
   });
+
+  it("com IP confiável, quem erra a senha de outro IP não tranca a pessoa no IP de costume", async () => {
+    await createTestUser(db, { email: "dona@clinica.test" });
+    const withIpLimit = { session, throttle: { ...throttle, ipLimitEnabled: true } };
+    const login = (password: string, ipAddress: string, now: Date) =>
+      authenticateWithPassword(db, { email: "dona@clinica.test", password, ipAddress, userAgent: "vitest" }, withIpLimit, now);
+    const home = "198.51.100.30";
+    const attacker = "203.0.113.66";
+    const stranger = "192.0.2.77";
+
+    expect((await login(TEST_PASSWORD, home, t0)).ok).toBe(true);
+    for (let index = 0; index < 5; index += 1) {
+      expect(await login("errada", attacker, at(60_000 + index))).toEqual({ ok: false, reason: "invalid_credentials" });
+    }
+
+    // IPs desconhecidos ficam bloqueados; o IP de costume continua entrando.
+    expect(await login(TEST_PASSWORD, stranger, at(120_000))).toMatchObject({ ok: false, reason: "blocked" });
+    expect(await login(TEST_PASSWORD, attacker, at(120_000))).toMatchObject({ ok: false, reason: "blocked" });
+    expect((await login(TEST_PASSWORD, home, at(120_000))).ok).toBe(true);
+  });
 });

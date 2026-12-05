@@ -96,11 +96,19 @@ async function PatientTable({ searchParams }: { searchParams: PageProps<"/pacien
     return (
       <Panel>
         <EmptyState
-          title={filters.busca ? "Nenhum paciente encontrado" : "Nenhum paciente cadastrado"}
+          title={
+            filters.busca
+              ? "Nenhum paciente encontrado"
+              : filters.situacao === "inativos"
+                ? "Nenhum paciente inativo"
+                : "Nenhum paciente cadastrado"
+          }
           description={
             filters.busca
               ? "Confira a grafia ou busque pelo telefone."
-              : "Pacientes entram por conversão de leads ou pelo botão “Novo paciente”."
+              : filters.situacao === "inativos"
+                ? "Pacientes desativados aparecem aqui e podem ser reativados pela ficha."
+                : "Pacientes entram por conversão de leads ou pelo botão “Novo paciente”."
           }
         />
       </Panel>

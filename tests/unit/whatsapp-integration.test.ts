@@ -63,6 +63,7 @@ describe("leitura do payload", () => {
           {
             field: "messages",
             value: {
+              metadata: { phone_number_id: "111" },
               contacts: [{ wa_id: "5511987654321", profile: { name: "Maria" } }],
               messages: [
                 { id: "wamid.A", from: "5511987654321", timestamp: "1793710800", type: "text", text: { body: "Oi" } },
@@ -84,6 +85,11 @@ describe("leitura do payload", () => {
     expect(events[1]).toMatchObject({ kind: "message", type: "image", body: null });
     expect(events[2]).toMatchObject({ kind: "status", status: "failed", errorCode: "131026" });
     expect(events.map(webhookEventKey)).toEqual(["msg:wamid.A", "msg:wamid.B", "status:wamid.C:failed"]);
+  });
+
+  it("com o número da clínica configurado, ignora eventos de outro número da mesma conta", () => {
+    expect(extractWebhookEvents(payload, { phoneNumberId: "111" })).toHaveLength(3);
+    expect(extractWebhookEvents(payload, { phoneNumberId: "999" })).toHaveLength(0);
   });
 
   it("rejeita payloads de outros objetos", () => {
@@ -162,9 +168,10 @@ describe("adaptador da Cloud API", () => {
     const timeout = vi.fn(async () => {
       throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
     });
+    // Tempo esgotado: resultado desconhecido (a mensagem pode ter saído), sem reenvio automático.
     await expect(provider(timeout as unknown as typeof fetch).sendText({ to: "+5511987654321", body: "Oi" })).rejects.toMatchObject({
       code: "timeout",
-      retryable: true,
+      retryable: false,
     });
   });
 

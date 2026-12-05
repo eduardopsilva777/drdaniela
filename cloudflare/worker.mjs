@@ -7,7 +7,13 @@
  * assistente e reenvios) pela própria aplicação, com o CRON_SECRET — o mesmo
  * caminho de um agendador externo (docs/operacao.md).
  */
+import hashWasmModules from "@clinni/hash-wasm-modules";
+
 import openNextWorker from "../.open-next/worker.js";
+
+// WebAssembly do Argon2id (senhas) já compilado no build: o Workers não deixa
+// compilar na hora. Criado e ligado ao hash-wasm por scripts/cloudflare-hash-wasm.mjs.
+globalThis.__clinniWasmModules = hashWasmModules;
 
 const worker = {
   fetch: openNextWorker.fetch,
@@ -17,7 +23,10 @@ const worker = {
       console.warn(JSON.stringify({ level: "warn", msg: "jobs.automation.cron_secret_missing" }));
       return;
     }
-    const request = new Request("https://clinni.internal/api/jobs/automation", {
+    // Com várias clínicas, o domínio principal roda o ciclo de todas; com uma
+    // só, o endereço público. Um host desconhecido daria 404 (tenancy).
+    const host = env.CLINNI_BASE_DOMAIN || new URL(env.APP_URL).host;
+    const request = new Request(`https://${host}/api/jobs/automation`, {
       method: "POST",
       headers: { authorization: `Bearer ${env.CRON_SECRET}` },
     });

@@ -54,14 +54,31 @@ export function SearchFilter({
   const { searchParams, update, pending } = useUrlParams();
   const current = searchParams.get(param) ?? "";
   const [value, setValue] = useState(current);
+  // Último termo enviado por esta caixa e último termo da URL já visto.
+  const [sent, setSent] = useState(current);
+  const [seen, setSeen] = useState(current);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  // A URL mudou por fora (link que limpa a busca, voltar/avançar): a caixa
+  // acompanha. Mudanças enviadas pela própria caixa não apagam o que se digita.
+  if (current !== seen) {
+    setSeen(current);
+    if (current !== sent) {
+      setValue(current);
+      setSent(current);
+    }
+  }
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
   function onChange(next: string) {
     setValue(next);
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => update({ [param]: next.trim() || null }), 350);
+    timer.current = setTimeout(() => {
+      const term = next.trim();
+      setSent(term);
+      update({ [param]: term || null });
+    }, 350);
   }
 
   return (

@@ -10,6 +10,7 @@ import { SearchFilter, SegmentedFilter } from "@/components/data/url-filters";
 import { AccessDenied } from "@/components/layout/access-denied";
 import { PageContainer, PageHeader, Panel } from "@/components/layout/page";
 import { StatusBadge } from "@/components/ui-kit/status-badge";
+import { MessageScroller } from "@/components/whatsapp/message-scroller";
 import {
   ConversationModeToggle,
   EraseConversationButton,
@@ -290,9 +291,10 @@ async function ConversationPanel({
         : null;
 
   return (
-    <Panel aria-label={`Conversa com ${name}`} className="flex min-h-[32rem] flex-col">
+    // Altura fixa: as mensagens rolam dentro do painel e a caixa de envio fica visível.
+    <Panel aria-label={`Conversa com ${name}`} className="flex h-[calc(100dvh-7rem)] min-h-[30rem] flex-col">
       <MarkConversationRead conversationId={conversation.id} unread={conversation.unreadCount} />
-      <header className="space-y-3 border-b border-border px-5 py-4">
+      <header className="shrink-0 space-y-3 border-b border-border px-5 py-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <Link href={backHref} className="mb-2 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground lg:hidden">
@@ -364,7 +366,12 @@ async function ConversationPanel({
         ) : null}
       </header>
 
-      <ol className="flex-1 space-y-3 overflow-y-auto px-5 py-5" aria-label="Mensagens">
+      <MessageScroller
+        lastKey={conversation.messages.at(-1)?.id}
+        tabIndex={0}
+        className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-5 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        aria-label="Mensagens"
+      >
         {conversation.messages.length === 0 ? (
           <li className="text-sm text-muted-foreground">Nenhuma mensagem nesta conversa.</li>
         ) : (
@@ -416,9 +423,9 @@ async function ConversationPanel({
             );
           })
         )}
-      </ol>
+      </MessageScroller>
 
-      <footer className="space-y-3 border-t border-border px-5 py-4">
+      <footer className="shrink-0 space-y-3 border-t border-border px-5 py-4">
         {status.provider === "development" && canSend ? <SimulateInbound conversationId={conversation.id} /> : null}
         <MessageComposer conversationId={conversation.id} disabledReason={disabledReason} simulated={status.provider === "development"} />
       </footer>

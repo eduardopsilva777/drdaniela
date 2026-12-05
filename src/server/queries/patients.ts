@@ -176,7 +176,7 @@ export async function getPatientMessages(patientId: string) {
       messages: {
         orderBy: { createdAt: "desc" },
         take: 50,
-        select: { id: true, direction: true, body: true, status: true, createdAt: true, templateName: true, provider: true },
+        select: { id: true, direction: true, origin: true, body: true, status: true, createdAt: true, templateName: true, provider: true },
       },
     },
   });

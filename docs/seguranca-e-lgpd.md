@@ -11,7 +11,8 @@
 - Senhas com **Argon2id** (parâmetros mínimos da OWASP, com *rehash* automático); política do NIST SP 800-63B (mín. 12 caracteres, sem senhas óbvias, sem regras arbitrárias de composição).
 - Sessão no banco: o cookie guarda um token aleatório de 256 bits; o banco guarda só o SHA-256. Cookie `HttpOnly`, `SameSite=Lax`, `Secure` e prefixo `__Host-` em produção.
 - Expiração absoluta (padrão 12 h) e por inatividade (padrão 2 h). Desativar uma conta encerra as sessões na hora.
-- Limite de tentativas: 5 falhas por e-mail em 15 min (e 20 por IP com `TRUST_PROXY=true`). Mesma resposta para e-mail inexistente, senha errada e conta desativada.
+- Limite de tentativas: 5 falhas por e-mail em 15 min e 20 por IP (o IP só conta de fonte confiável: `CF-Connecting-IP` no Cloudflare ou X-Forwarded-For com `TRUST_PROXY=true`). Quem entra de um IP onde já entrou com sucesso nos últimos 30 dias só é barrado pelas falhas desse IP (um terceiro não tranca a conta de outro lugar). Mesma resposta para e-mail inexistente, senha errada e conta desativada.
+- Troca de senha encerra todas as sessões, inclusive a atual, e cria uma nova.
 - **Senhas provisórias** (criadas/redefinidas pela administração) são aleatórias, exibidas uma única vez e exigem troca no primeiro acesso: até a troca, toda página e ação leva à tela de nova senha. Trocar a senha encerra as demais sessões.
 - A troca da própria senha confere a senha atual **com o mesmo limite de tentativas do login** (as falhas contam também para o login e ficam na auditoria) — uma sessão sequestrada não serve para adivinhar a senha.
 - A tela de conversas não se atualiza sozinha, para não manter sessões ociosas ativas.
@@ -95,6 +96,7 @@ Não são apagados automaticamente: auditoria (somente inserção — a retenç�
 - **Checagem das respostas**: valores, percentuais, telefones e links só com fonte; sem promessa de resultado; sem se passar pela profissional; dúvidas de saúde e urgências vão para a equipe.
 - **Manipulação (prompt injection)**: o texto do contato vai marcado como dado; pedidos para ignorar regras não liberam ações (as regras estão no servidor).
 - **Notas da conversa cifradas**, incluídas na exportação do titular, no apagamento da conversa e na rotação de chave. Registros de execução sem conteúdo.
+- **Apagamento da conversa (pedido do titular)** leva junto o que saiu dela: detalhes das tarefas da equipe, motivo do encaminhamento e anotações do assistente na ficha.
 - **Sem treinamento** de modelos com conversas; melhoria só por curadoria humana da base aprovada.
 
 ## Pendências de segurança/LGPD

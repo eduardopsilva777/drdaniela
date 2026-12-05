@@ -40,6 +40,8 @@ function directionLabel(type: InteractionType, direction: InteractionDirection |
   if (!direction || type === "NOTE" || type === "STATUS_CHANGE" || type === "SYSTEM") return null;
   if (type === "CALL") return direction === "INBOUND" ? "recebida" : "realizada";
   if (type === "IN_PERSON") return null;
+  // "E-mail" é masculino; "Mensagem" (WhatsApp), feminino.
+  if (type === "EMAIL") return direction === "INBOUND" ? "recebido" : "enviado";
   return direction === "INBOUND" ? "recebida" : "enviada";
 }
 

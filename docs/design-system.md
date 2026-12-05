@@ -136,7 +136,7 @@ Há dois temas: claro (Porcelana) e escuro (Noite). **Por padrão o tema segue o
 | Indicadores (dashboard, protocolos, assistente) | Cartão com borda, rótulo `text-sm` e número `text-metric` |
 | `EmptyState` | Arco pontilhado com o ponto em Íris (o arco enquadra; o ponto marca o próximo passo), título e próximo passo |
 | `AccessDenied`, página de erro, 404 | Mesma linguagem, com o logotipo no 404 |
-| Botões, campos, selects, abas | Alturas padronizadas; foco visível com anel `ring` (35% nos campos, 50% nos demais controles) |
+| Botões, campos, selects, abas | Alturas padronizadas; foco visível com anel `ring` em cor cheia (com transparência ficava abaixo de 3:1 sobre o fundo) |
 | Diálogos e folhas | Título 18 px semibold, sobreposição grafite, raio 18 px |
 | Conversas | Mensagem da equipe em `primary-subtle`, do assistente em `info-subtle`, do contato em `muted` |
 | Barra lateral | Logotipo, clínica ativa, navegação com item ativo em `nav-active`, usuário no rodapé |

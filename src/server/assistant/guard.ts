@@ -1,3 +1,4 @@
+import { unsupportedClinicalAdvice } from "./safety";
 import { normalizeText } from "./text";
 import type { KnowledgePassage } from "./types";
 
@@ -9,24 +10,55 @@ import type { KnowledgePassage } from "./types";
  * Falhou: a resposta não é enviada (vira "não sei" + pendência de curadoria).
  */
 
-export type GuardFailure = "empty" | "no_sources" | "price" | "percentage" | "contact" | "link" | "identity" | "too_long";
+export type GuardFailure =
+  | "empty"
+  | "no_sources"
+  | "price"
+  | "percentage"
+  | "contact"
+  | "link"
+  | "identity"
+  | "clinical_advice"
+  | "too_long";
 
 export type GuardResult = { ok: true } | { ok: false; reason: GuardFailure };
 
 export const MAX_ANSWER_LENGTH = 1200;
 
-/** Valores monetários em centavos: "R$ 1.200,00", "R$350", "350 reais". */
+const MONTHS = "janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro";
+
+/** Número logo após uma palavra de preço, sem "R$" ("fica 350 no pix", "o valor é 1.200"). */
+const BARE_PRICE = new RegExp(
+  String.raw`\b(?:custa|custam|sai|saem|fica|ficam|valor|preco|investimento|total|parcelas?|apenas|a partir de|a vista|no pix)\s+` +
+    String.raw`(?:(?:de|em|por|e|eh|a|do|da|fica|sai|so|apenas)\s+)?(\d{1,3}(?:\.\d{3})+|\d{2,})(?:,(\d{1,2}))?` +
+    String.raw`(?!\d|[.,]\d|\s*(?:h\b|hs\b|horas?\b|min|dias?\b|semanas?\b|meses\b|mes\b|anos?\b|sess|ml\b|unidades?\b|u\b|%|x\b|vezes\b|reais\b|:\d|/|de (?:${MONTHS})\b))`,
+  "g",
+);
+
+/** Valor da parcela: "12x de 99", "10 vezes de 120,50". */
+const INSTALLMENT_AMOUNT = /\b\d{1,2}\s?(?:x|vezes|parcelas)\s+(?:de\s+)?(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?/g;
+
+/** Valores monetários em centavos: "R$ 1.200,00", "R$350", "350 reais", "fica 350 no pix", "12x de 99". */
 export function extractMoneyAmounts(text: string): number[] {
   const amounts: number[] = [];
+  const add = (integerPart: string, centsPart: string | undefined) =>
+    amounts.push(Number(integerPart.replace(/\./g, "")) * 100 + (centsPart ? Number(centsPart.padEnd(2, "0")) : 0));
   const patterns = [/R\$\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?/gi, /\b(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?\s*reais\b/gi];
   for (const pattern of patterns) {
-    for (const match of text.matchAll(pattern)) {
-      const integer = Number(match[1]!.replace(/\./g, ""));
-      const cents = match[2] ? Number(match[2].padEnd(2, "0")) : 0;
-      amounts.push(integer * 100 + cents);
-    }
+    for (const match of text.matchAll(pattern)) add(match[1]!, match[2]);
   }
-  return amounts;
+  const normalized = normalizeText(text);
+  for (const pattern of [BARE_PRICE, INSTALLMENT_AMOUNT]) {
+    for (const match of normalized.matchAll(pattern)) add(match[1]!, match[2]);
+  }
+  return [...new Set(amounts)];
+}
+
+/** Número de parcelas citado: "até 10x", "em 12 vezes" (não conta frequência, como "1x por mês"). */
+function extractInstallmentCounts(text: string): number[] {
+  return [...normalizeText(text).matchAll(/\b(\d{1,2})\s?x\b(?! (?:por|ao|a cada|na semana|no mes|no ano)\b)|\b(?:em|ate) (\d{1,2}) (?:vezes|parcelas)\b/g)].map((match) =>
+    Number(match[1] ?? match[2]),
+  );
 }
 
 function extractPercentages(text: string): string[] {
@@ -47,6 +79,29 @@ function extractLinks(text: string): string[] {
     ...[...text.matchAll(/[\w.+-]+@[\w-]+\.[\w.-]+/g)].map((match) => match[0]),
   ];
   return links.map((link) => link.toLowerCase().replace(/[.,;!?]+$/, ""));
+}
+
+/** Forma comparável de um link: sem protocolo, sem "www." e sem barra final. */
+function canonicalLink(link: string): string {
+  return link
+    .toLowerCase()
+    .replace(/[.,;!?]+$/, "")
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .replace(/\/+$/, "");
+}
+
+/**
+ * Links que a resposta pode citar: exatamente os que aparecem nos fatos (com
+ * ou sem protocolo). Um link que é só um pedaço de outro aprovado não passa.
+ */
+function unknownLink(text: string, facts: string): boolean {
+  const allowed = new Set(
+    [...extractLinks(facts), ...[...facts.matchAll(/\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:\/[^\s)]*)?/gi)].map((match) => match[0])].map(
+      canonicalLink,
+    ),
+  );
+  return extractLinks(text).some((link) => !allowed.has(canonicalLink(link)));
 }
 
 const IMPERSONATION = [
@@ -96,6 +151,9 @@ export type AgentGuardFailure =
   | "percentage"
   | "contact"
   | "link"
+  | "installments"
+  | "offer"
+  | "clinical_advice"
   | "false_completion"
   | "guarantee"
   | "repetition";
@@ -107,14 +165,44 @@ export interface CompletedActions {
   booked: boolean;
   rescheduled: boolean;
   cancelled: boolean;
+  /** Presença confirmada pelo contato neste turno. */
+  attendanceConfirmed?: boolean;
 }
 
-/** "Agendei", "foi remarcado", "ficou cancelado"… — afirmações de algo já concluído. */
-const COMPLETION_CLAIMS: Array<{ pattern: RegExp; action: keyof CompletedActions }> = [
+type ClaimKind = "booked" | "rescheduled" | "cancelled" | "confirmed";
+
+/** "Agendei", "foi remarcado", "ficou cancelado", "está confirmado", "te espero"… — afirmações de algo já concluído. */
+const COMPLETION_CLAIMS: Array<{ pattern: RegExp; action: ClaimKind }> = [
   { pattern: /\b(agendei|marquei|reservei|(foi|ficou|esta|ja esta) (agendad|marcad|reservad)[oa])\b/, action: "booked" },
   { pattern: /\b(remarquei|(foi|ficou|esta|ja esta) remarcad[oa])\b/, action: "rescheduled" },
   { pattern: /\b(cancelei|desmarquei|(foi|ficou|esta|ja esta) (cancelad|desmarcad)[oa])\b/, action: "cancelled" },
+  {
+    pattern:
+      /(^|\.\s*)confirmad[oa]\b|\bconfirmei\b|\b(esta|ficou|foi|ja esta|ta|tudo) confirmad[oa]\b|\b(horario|agendamento|consulta|avaliacao|presenca|sessao|retorno) (esta |foi |ficou |ja esta )?confirmad[oa]\b|\b(te espero|te esperamos|esperamos (voce|vc)|nos vemos (na|no|dia|amanha|segunda|terca|quarta|quinta|sexta|sabado|domingo|la))\b/,
+    action: "confirmed",
+  },
 ];
+
+/**
+ * Ofertas comerciais: só podem ser citadas se a mesma família de termos
+ * aparece nos fatos. Frases negativas ("não temos promoção") passam.
+ */
+const OFFER_FAMILIES = [
+  /\bdescontos?\b/,
+  /\b(gratis|gratuit\w*|de graca|sem custo|cortesia|brindes?|bonus)\b/,
+  /\b(promoc\w*|promocional|cupo(m|ns)|black friday|condic\w* especia\w*|ofertas?)\b/,
+  /\bsem juros\b/,
+  /\b(cashback|reembols\w*)\b/,
+];
+const OFFER_NEGATION = /\b(nao|nenhum|nenhuma|nunca|desconheco|verificar|confirmar com|consultar)\b/;
+
+function unsupportedOffer(text: string, facts: string): boolean {
+  const normalizedFacts = normalizeText(facts);
+  const sentences = text.split(/[.!?\n]+/).map(normalizeText);
+  return OFFER_FAMILIES.some(
+    (family) => !family.test(normalizedFacts) && sentences.some((sentence) => family.test(sentence) && !OFFER_NEGATION.test(sentence)),
+  );
+}
 
 const GUARANTEES =
   /\b(resultados? (e |eh |sao |fica |ficam |sera |serao )?garantid\w*|garant\w+ (o |os |um |seu |seus )?resultados?|sem (nenhum )?risco|100% (seguro|natural|garantido)|nao (tem|ha) (nenhum )?risco)\b/;
@@ -140,6 +228,8 @@ export function checkAgentReply(
     previousReplies: string[];
     /** Nomes da equipe da clínica: a resposta não pode se apresentar como nenhum deles. */
     staffNames?: readonly string[];
+    /** O contato já tem agendamentos futuros ("te esperamos na quinta" é legítimo). */
+    hasUpcomingAppointments?: boolean;
   },
 ): AgentGuardResult {
   const text = reply.trim();
@@ -169,17 +259,43 @@ export function checkAgentReply(
   if (extractLongNumbers(text).some((digits) => !allowedNumbers.has(digits))) {
     return { ok: false, reason: "contact", detail: "A resposta cita um telefone ou número que não está nas informações aprovadas." };
   }
-  const factsLower = context.facts.toLowerCase();
-  if (extractLinks(text).some((link) => !factsLower.includes(link))) {
+  if (unknownLink(text, context.facts)) {
     return { ok: false, reason: "link", detail: "A resposta cita um link ou e-mail que não está nas informações aprovadas." };
   }
+  const allowedInstallments = new Set(extractInstallmentCounts(context.facts));
+  if (extractInstallmentCounts(text).some((count) => !allowedInstallments.has(count))) {
+    return { ok: false, reason: "installments", detail: "A resposta cita um número de parcelas que não está nas informações aprovadas." };
+  }
+  if (unsupportedOffer(text, context.facts)) {
+    return {
+      ok: false,
+      reason: "offer",
+      detail: "A resposta cita desconto, gratuidade, promoção, brinde ou condição de pagamento que não está nas informações aprovadas. Não ofereça nada que não esteja na base.",
+    };
+  }
+  const advice = unsupportedClinicalAdvice(text, context.facts);
+  if (advice) {
+    return {
+      ok: false,
+      reason: "clinical_advice",
+      detail: `A resposta traz orientação de saúde ("${advice}") que não está na base aprovada. Não oriente sobre remédios, cuidados ou sintomas: marque clinical_question e diga que a equipe vai responder.`,
+    };
+  }
 
+  const completed = context.completed;
+  const allowedClaims: Record<ClaimKind, boolean> = {
+    booked: completed.booked,
+    rescheduled: completed.rescheduled,
+    cancelled: completed.cancelled,
+    confirmed:
+      completed.booked || completed.rescheduled || completed.cancelled || Boolean(completed.attendanceConfirmed) || Boolean(context.hasUpcomingAppointments),
+  };
   for (const claim of COMPLETION_CLAIMS) {
-    if (claim.pattern.test(normalized) && !context.completed[claim.action]) {
+    if (claim.pattern.test(normalized) && !allowedClaims[claim.action]) {
       return {
         ok: false,
         reason: "false_completion",
-        detail: "A resposta dá como concluída uma ação que o sistema não concluiu neste turno. Só diga que algo foi agendado, remarcado ou cancelado depois que confirm_pending_action retornar \"concluido\".",
+        detail: "A resposta dá como concluída uma ação que o sistema não concluiu neste turno. Só diga que algo foi agendado, remarcado, cancelado ou confirmado depois que a ferramenta retornar \"concluido\" (ou \"presenca_confirmada\").",
       };
     }
   }
@@ -212,8 +328,8 @@ export function checkGroundedAnswer(answer: string, sources: KnowledgePassage[],
   const allowedNumbers = new Set(extractLongNumbers(sourceText));
   if (extractLongNumbers(text).some((digits) => !allowedNumbers.has(digits))) return { ok: false, reason: "contact" };
 
-  const sourceLower = sourceText.toLowerCase();
-  if (extractLinks(text).some((link) => !sourceLower.includes(link))) return { ok: false, reason: "link" };
+  if (unknownLink(text, sourceText)) return { ok: false, reason: "link" };
+  if (unsupportedClinicalAdvice(text, sourceText)) return { ok: false, reason: "clinical_advice" };
 
   return { ok: true };
 }

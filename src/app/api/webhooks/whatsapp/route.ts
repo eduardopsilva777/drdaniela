@@ -97,8 +97,13 @@ export async function POST(request: Request) {
   // Fora do try: endereço sem clínica ativa responde 404 (a Meta não reenvia).
   const db = await getDb();
   try {
-    const summary = await processWebhookPayload(db, parsed.data);
+    const summary = await processWebhookPayload(db, parsed.data, {
+      phoneNumberId: getServerEnv().WHATSAPP_PHONE_NUMBER_ID ?? null,
+    });
     if (summary.processed > 0) scheduleAssistant(db);
+    // Algum evento falhou: 500 faz a Meta reenviar o lote. Os já processados
+    // são ignorados na reentrega (deduplicação); só o que falhou roda de novo.
+    if (summary.failed > 0) return Response.json(summary, { status: 500 });
     return Response.json(summary);
   } catch (error) {
     // 500 faz a Meta reenviar; o processamento é idempotente.

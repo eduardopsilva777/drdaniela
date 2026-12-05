@@ -37,6 +37,7 @@ import type { WhatsAppProvider } from "@/server/whatsapp/types";
 
 import { changeAppointmentStatus, createAppointment, rescheduleAppointment } from "./appointments";
 import { getAssistantActor, ASSISTANT_USER_ID } from "./assistant-actor";
+import { monthlyBudgetExceeded } from "./assistant-budget";
 import { getAssistantConfig } from "./assistant-settings";
 import { applyOptIn, applyOptOut } from "./consent";
 import type { Actor } from "./context";
@@ -323,6 +324,36 @@ async function loadConversationText(db: DbClient, conversationId: string, run: L
   return { text: unanswered.map((message) => message.text).join("\n").trim(), history };
 }
 
+/**
+ * Defesa extra contra vínculo errado: a conversa é do número `contactPhone`.
+ * Se o paciente ou lead ligado a ela não tem mais esse número (troca de
+ * telefone feita fora do fluxo normal, dado antigo), o assistente trata o
+ * contato como desconhecido — nunca mostra agendamentos ou dados de outra pessoa.
+ * Um paciente vindo da conversão do lead deste número continua valendo.
+ */
+function withVerifiedContactLinks<
+  T extends {
+    contactPhone: string;
+    patientId: string | null;
+    leadId: string | null;
+    patient: { id: string; phone: string } | null;
+    lead: { id: string; phone: string; patientId: string | null } | null;
+  },
+>(conversation: T): T {
+  const leadOk = !conversation.lead || conversation.lead.phone === conversation.contactPhone;
+  const patientOk =
+    !conversation.patient ||
+    conversation.patient.phone === conversation.contactPhone ||
+    (leadOk && conversation.lead?.patientId === conversation.patient.id);
+  if (leadOk && patientOk) return conversation;
+  logger.warn("assistant.contact_link_mismatch", { conversationId: (conversation as { id?: string }).id, leadOk, patientOk });
+  return {
+    ...conversation,
+    ...(leadOk ? {} : { lead: null, leadId: null }),
+    ...(patientOk ? {} : { patient: null, patientId: null }),
+  };
+}
+
 async function executeTurn(db: DbClient, deps: AssistantDependencies, run: LoadedRun, now: Date, summary: AssistantQueueSummary) {
   const conversation = await db.whatsAppConversation.findUniqueOrThrow({
     where: { id: run.conversationId },
@@ -335,10 +366,10 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
       patientId: true,
       leadId: true,
       assistantMemory: true,
-      patient: { select: { id: true, fullName: true, preferredName: true, whatsappOptIn: true, marketingOptIn: true } },
-      lead: { select: { id: true, name: true, whatsappOptIn: true, status: true, interest: true } },
+      patient: { select: { id: true, fullName: true, preferredName: true, whatsappOptIn: true, marketingOptIn: true, phone: true } },
+      lead: { select: { id: true, name: true, whatsappOptIn: true, status: true, interest: true, phone: true, patientId: true } },
     },
-  });
+  }).then(withVerifiedContactLinks);
   const config = await getAssistantConfig(db);
   const { text, history } = await loadConversationText(db, run.conversationId, run, deps.keyring);
   if (!text) {
@@ -526,12 +557,6 @@ type ConversationForTurn = {
 };
 
 /** Custo estimado do mês corrente (fuso da clínica) já atingiu o limite configurado? */
-async function monthlyBudgetExceeded(db: DbClient, timeZone: string, now: Date, budgetUsd: number): Promise<boolean> {
-  const monthStart = zonedDateTime(startOfMonthKey(todayKey(timeZone, now)), "00:00", timeZone);
-  const spent = await db.assistantRun.aggregate({ where: { createdAt: { gte: monthStart } }, _sum: { costMicros: true } });
-  return (spent._sum.costMicros ?? 0) >= Math.round(budgetUsd * 1_000_000);
-}
-
 /** Campos de consumo da execução (somados a tentativas anteriores). */
 function usageUpdate(
   agent: AgentRuntime | null,
@@ -788,10 +813,10 @@ async function executeFollowUp(db: DbClient, deps: AssistantDependencies, run: F
       assistantMemory: true,
       patientId: true,
       leadId: true,
-      patient: { select: { id: true, fullName: true, preferredName: true, whatsappOptIn: true, marketingOptIn: true } },
-      lead: { select: { id: true, name: true, whatsappOptIn: true, status: true, interest: true } },
+      patient: { select: { id: true, fullName: true, preferredName: true, whatsappOptIn: true, marketingOptIn: true, phone: true } },
+      lead: { select: { id: true, name: true, whatsappOptIn: true, status: true, interest: true, phone: true, patientId: true } },
     },
-  });
+  }).then(withVerifiedContactLinks);
   const contact: ContactContext = {
     kind: conversation.patient ? "patient" : conversation.lead ? "lead" : "unknown",
     firstName: conversation.patient

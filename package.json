@@ -42,6 +42,7 @@
     "cf:deploy": "node scripts/cloudflare-build.mjs deploy",
     "cf:setup": "node scripts/cloudflare-setup.mjs",
     "cf:secrets": "node scripts/cloudflare-setup.mjs secrets",
+    "cf:migrate": "node scripts/cloudflare-setup.mjs migrate",
     "cf-typegen": "wrangler types --env-interface CloudflareEnv cloudflare-env.d.ts"
   },
   "dependencies": {

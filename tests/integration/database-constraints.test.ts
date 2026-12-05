@@ -23,6 +23,9 @@ describe("auditoria somente inserção", () => {
       db.auditLog.update({ where: { id: entry.id }, data: { action: "auth.login.success" } }),
     ).rejects.toThrow(/append-only/);
     await expect(db.auditLog.delete({ where: { id: entry.id } })).rejects.toThrow(/append-only/);
+    // TRUNCATE direto ou em cascata (a partir de users) também é bloqueado.
+    await expect(db.$executeRawUnsafe(`TRUNCATE TABLE "audit_logs"`)).rejects.toThrow(/append-only/);
+    await expect(db.$executeRawUnsafe(`TRUNCATE TABLE "users" CASCADE`)).rejects.toThrow(/append-only/);
     await expect(db.auditLog.count()).resolves.toBe(1);
   });
 

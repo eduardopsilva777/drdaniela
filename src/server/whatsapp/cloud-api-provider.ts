@@ -71,11 +71,17 @@ export class CloudApiWhatsAppProvider implements WhatsAppProvider {
         signal: AbortSignal.timeout(this.config.timeoutMs ?? 10_000),
       });
     } catch (error) {
+      // Tempo esgotado: o pedido pode ter chegado e a mensagem saído. Reenviar
+      // às cegas duplicaria; a equipe confere a conversa (tarefa) e decide.
+      // Falha de rede (DNS, conexão recusada) quase sempre acontece antes do
+      // envio: segue com novas tentativas.
       const timedOut = error instanceof Error && error.name === "TimeoutError";
       throw new WhatsAppSendError(
-        timedOut ? "Tempo esgotado ao contatar a API do WhatsApp." : "Falha de rede ao contatar a API do WhatsApp.",
+        timedOut
+          ? "Sem resposta da API do WhatsApp a tempo: a mensagem pode ter sido entregue. Confira a conversa antes de reenviar."
+          : "Falha de rede ao contatar a API do WhatsApp.",
         timedOut ? "timeout" : "network_error",
-        true,
+        !timedOut,
       );
     }
 

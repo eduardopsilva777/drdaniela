@@ -24,7 +24,7 @@ export interface UserMenuProps {
 }
 
 export function UserMenu({ name, email, roleLabel, initials }: UserMenuProps) {
-  const { isMobile } = useSidebar();
+  const { isMobile, setOpenMobile } = useSidebar();
   // O formulário fica fora do menu: o conteúdo do dropdown é desmontado ao fechar.
   const logoutForm = useRef<HTMLFormElement>(null);
 
@@ -65,7 +65,7 @@ export function UserMenu({ name, email, roleLabel, initials }: UserMenuProps) {
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
-              <Link href="/conta/senha">
+              <Link href="/conta/senha" onClick={() => isMobile && setOpenMobile(false)}>
                 <KeyRound aria-hidden />
                 Alterar senha
               </Link>

@@ -9,7 +9,7 @@ import { maskSensitiveText } from "@/server/logging/redact";
 
 import type { PortResult, TurnPorts } from "../engine";
 import type { AppointmentOption, AssistantState, PendingAction, StoredSlot } from "../state";
-import { isExplicitConfirmation, normalizeText } from "../text";
+import { isAttendanceConfirmation, isExplicitConfirmation, normalizeText } from "../text";
 import type { KnowledgePassage } from "../types";
 
 import type { AgentToolCall, AgentToolResult, AgentToolSpec } from "./types";
@@ -765,8 +765,7 @@ export class AgentToolbox {
   private async confirmAttendance(appointmentRef: string): Promise<ToolOutcome> {
     const appointment = this.appointmentByRef(appointmentRef);
     if (!appointment) return fail("Agendamento não encontrado entre os do contato.");
-    const text = normalizeText(this.context.contactText);
-    if (!isExplicitConfirmation(this.context.contactText) && !/\b(confirm\w*|vou (sim|estar|comparecer|la)|estarei|presenca)\b/.test(text)) {
+    if (!isAttendanceConfirmation(this.context.contactText)) {
       return fail("O contato não confirmou presença explicitamente nesta mensagem.");
     }
     const result = await this.ports.confirmAttendance(appointment.id);

@@ -78,6 +78,8 @@ const changeSchema = z.object({
   field: z.string(),
   value: z.object({
     messaging_product: z.string().optional(),
+    // Número da clínica que recebeu o evento (uma conta da Meta pode ter vários).
+    metadata: z.object({ phone_number_id: z.string().max(64).optional() }).optional(),
     contacts: z
       .array(z.object({ wa_id: z.string().optional(), profile: z.object({ name: z.string().max(120).optional() }).optional() }))
       .optional(),
@@ -131,8 +133,17 @@ export interface TemplateStatusEvent {
 
 export type WebhookEventData = InboundMessageEvent | StatusEvent | TemplateStatusEvent;
 
-/** Achata o payload em eventos individuais (mensagens recebidas e atualizações de status). */
-export function extractWebhookEvents(payload: WebhookPayload): WebhookEventData[] {
+/**
+ * Achata o payload em eventos individuais (mensagens recebidas e atualizações de status).
+ *
+ * Com `phoneNumberId`, mensagens e status de outro número da mesma conta da
+ * Meta são ignorados: a assinatura prova que veio da Meta, não que é desta
+ * clínica. Sem ele (testes, simulação), nada é filtrado.
+ */
+export function extractWebhookEvents(
+  payload: WebhookPayload,
+  options: { phoneNumberId?: string | null } = {},
+): WebhookEventData[] {
   const events: WebhookEventData[] = [];
   for (const entry of payload.entry) {
     for (const change of entry.changes) {
@@ -152,6 +163,7 @@ export function extractWebhookEvents(payload: WebhookPayload): WebhookEventData[
         continue;
       }
       if (change.field !== "messages") continue;
+      if (options.phoneNumberId && change.value.metadata?.phone_number_id !== options.phoneNumberId) continue;
       const names = new Map<string, string>();
       for (const contact of change.value.contacts ?? []) {
         if (contact.wa_id && contact.profile?.name) names.set(contact.wa_id, contact.profile.name);

@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { FollowUpAction, ProtocolStepAnchor, ProtocolStepKind } from "@/generated/prisma/enums";
 import { useAction } from "@/hooks/use-action";
-import { useResetOnHide } from "@/hooks/use-reset-on-hide";
+import { useDialogAction } from "@/hooks/use-dialog-action";
 import { firstFieldError } from "@/lib/action-result";
 import { FOLLOW_UP_ACTION_LABELS, PROTOCOL_ANCHOR_LABELS, PROTOCOL_STEP_KIND_LABELS } from "@/lib/labels";
 import { saveProtocolAction, setProtocolActiveAction } from "@/server/actions/care";
@@ -85,13 +85,11 @@ export function ProtocolFormDialog({
   templates: SelectOption[];
   trigger: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
   const initialSteps = protocol?.steps.length ? protocol.steps : [{ ...EMPTY_STEP }];
   const [steps, setSteps] = useState<ProtocolStepValue[]>(initialSteps);
   const [rules, setRules] = useState<FollowUpRuleValue[]>(protocol?.followUpRules ?? []);
   const action = saveProtocolAction.bind(null, protocol?.id ?? null);
-  const { run, pending, fieldErrors, reset } = useAction(action, { onSuccess: () => setOpen(false) });
-  useResetOnHide(() => setOpen(false));
+  const { open, setOpen, run, pending, fieldErrors } = useDialogAction(action);
   const error = (field: string) => firstFieldError(fieldErrors, field);
   const stepsError = fieldErrors?.steps?.[0];
   const rulesError = fieldErrors?.followUpRules?.[0];
@@ -122,8 +120,6 @@ export function ProtocolFormDialog({
         if (next) {
           setSteps(initialSteps);
           setRules(protocol?.followUpRules ?? []);
-        } else {
-          reset();
         }
       }}
     >

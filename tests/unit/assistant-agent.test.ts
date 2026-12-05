@@ -9,8 +9,9 @@ import { InMemoryCrm, type SimulatorFixture } from "@/server/assistant/agent/sim
 import { agentToolSpecs } from "@/server/assistant/agent/tools";
 import { costMicros, createConcurrencyLimiter } from "@/server/assistant/agent/types";
 import { checkAgentReply } from "@/server/assistant/guard";
+import { isUrgentHealthMessage } from "@/server/assistant/safety";
 import { initialAssistantState, type AppointmentOption, type AssistantState, type StoredSlot } from "@/server/assistant/state";
-import { isExplicitConfirmation } from "@/server/assistant/text";
+import { isAttendanceConfirmation, isExplicitConfirmation } from "@/server/assistant/text";
 import { AssistantModelError, type KnowledgePassage } from "@/server/assistant/types";
 
 import { finalReply, lastToolResults, rawText, ScriptedAgentModel, testRuntime, toolCall } from "../support/scripted-agent-model";
@@ -121,7 +122,16 @@ describe("confirmação explícita do contato (porta dupla do servidor)", () => 
     "oi",
     "",
     `sim ${"blá ".repeat(40)}`,
+    "ok vou ver com meu marido",
+    "beleza, vou pensar",
+    "ok, ainda nao sei",
   ])("recusa %j", (text) => expect(isExplicitConfirmation(text)).toBe(false));
+
+  it.each(["confirmo presença", "vou sim", "estarei lá", "sim"])("presença: aceita %j", (text) => expect(isAttendanceConfirmation(text)).toBe(true));
+
+  it.each(["não confirmo", "confirmo depois", "ok, vou ver se consigo ir", "confirma pra mim o horário?"])("presença: recusa %j", (text) =>
+    expect(isAttendanceConfirmation(text)).toBe(false),
+  );
 });
 
 // -----------------------------------------------------------------------------
@@ -179,6 +189,69 @@ describe("checagem das respostas da IA generativa", () => {
     // Sem a lista de nomes, só os padrões gerais valem.
     expect(checkAgentReply("Oi, sou a Marina! Como posso ajudar?", base)).toEqual({ ok: true });
   });
+
+  it("bloqueia valor sem R$, parcela e número de parcelas sem fonte", () => {
+    expect(checkAgentReply("Fica 350 no pix.", base)).toMatchObject({ ok: false, reason: "price" });
+    expect(checkAgentReply("O valor é 900.", base)).toMatchObject({ ok: false, reason: "price" });
+    expect(checkAgentReply("Dá pra fazer em 12x de 99 no cartão.", base)).toMatchObject({ ok: false, reason: "price" });
+    expect(checkAgentReply("Parcelamos em até 10x no cartão.", base)).toMatchObject({ ok: false, reason: "installments" });
+    // O que está na fonte passa; horários, prazos e frequências não são preço.
+    expect(checkAgentReply("Fica 1.200 e dá pra parcelar em até 3x.", base)).toEqual({ ok: true });
+    expect(checkAgentReply("A sessão fica 40 minutos e o retorno é 15 dias depois, 1x por ano.", base)).toEqual({ ok: true });
+    expect(checkAgentReply("Temos horário a partir de 14 de novembro.", base)).toEqual({ ok: true });
+  });
+
+  it("bloqueia desconto, gratuidade e promoção sem fonte, mas aceita a negativa", () => {
+    expect(checkAgentReply("Na primeira sessão você ganha um brinde!", base)).toMatchObject({ ok: false, reason: "offer" });
+    expect(checkAgentReply("A avaliação é gratuita.", base)).toMatchObject({ ok: false, reason: "offer" });
+    expect(checkAgentReply("Pagando no pix tem desconto.", base)).toMatchObject({ ok: false, reason: "offer" });
+    expect(checkAgentReply("No momento não tenho informação sobre promoções. Posso pedir para a equipe verificar?", base)).toEqual({ ok: true });
+    expect(checkAgentReply("A avaliação é gratuita.", { ...base, facts: `${base.facts}\nA avaliação é gratuita.` })).toEqual({ ok: true });
+  });
+
+  it("bloqueia orientação de saúde que não está na base aprovada", () => {
+    expect(checkAgentReply("Pode tomar dipirona se doer.", base)).toMatchObject({ ok: false, reason: "clinical_advice" });
+    expect(checkAgentReply("Isso é normal nos primeiros dias, viu?", base)).toMatchObject({ ok: false, reason: "clinical_advice" });
+    expect(checkAgentReply("Use compressa fria por 10 minutos.", base)).toMatchObject({ ok: false, reason: "clinical_advice" });
+    const withCare = { ...base, facts: `${base.facts}\nCuidados após o botox: compressa fria nas primeiras horas.` };
+    expect(checkAgentReply("Nas primeiras horas, o indicado é compressa fria.", withCare)).toEqual({ ok: true });
+    expect(checkAgentReply("Você pode usar o estacionamento do prédio.", base)).toEqual({ ok: true });
+  });
+
+  it("'confirmado' e 'te espero' só depois de uma ação concluída (ou com agendamento existente)", () => {
+    expect(checkAgentReply("Confirmado! Te espero terça às 14h.", base)).toMatchObject({ ok: false, reason: "false_completion" });
+    expect(checkAgentReply("Seu horário está confirmado.", base)).toMatchObject({ ok: false, reason: "false_completion" });
+    expect(checkAgentReply("Confirmado! Te espero terça às 14h.", { ...base, completed: { ...base.completed, booked: true } })).toEqual({ ok: true });
+    expect(checkAgentReply("Presença confirmada, obrigada!", { ...base, completed: { ...base.completed, attendanceConfirmed: true } })).toEqual({ ok: true });
+    expect(checkAgentReply("Te esperamos na sexta!", { ...base, hasUpcomingAppointments: true })).toEqual({ ok: true });
+    expect(checkAgentReply("Posso confirmar para terça às 14h?", base)).toEqual({ ok: true });
+  });
+
+  it("compara links exatamente (um pedaço de link aprovado não passa)", () => {
+    expect(checkAgentReply("Agende em https://clinica.example/agenda", base)).toEqual({ ok: true });
+    expect(checkAgentReply("Agende em clinica.example/agenda pelo link https://clinica.example/agenda/", base)).toEqual({ ok: true });
+    expect(checkAgentReply("Veja https://clinica.ex", base)).toMatchObject({ ok: false, reason: "link" });
+    expect(checkAgentReply("Veja https://clinica.example/agenda-promo", base)).toMatchObject({ ok: false, reason: "link" });
+  });
+});
+
+describe("sinais de urgência de saúde", () => {
+  it.each([
+    "fiz preenchimento e a pele ficou branca",
+    "apareceu uma mancha roxa que ta espalhando",
+    "to com a garganta fechando",
+    "a palpebra ta caida e to com visao dupla",
+    "estou com dificuldade pra engolir depois do botox",
+    "ta saindo pus do local",
+    "estou com febre desde ontem",
+    "surgiram bolhas no labio",
+    "tive uma reação alérgica forte",
+  ])("detecta %j", (text) => expect(isUrgentHealthMessage(text)).toBe(true));
+
+  it.each(["o botox dói?", "eu pus gelo e melhorou", "qual o valor do preenchimento?", "posso remarcar pra sexta?", "fica pronto em quantos dias?"])(
+    "não confunde %j",
+    (text) => expect(isUrgentHealthMessage(text)).toBe(false),
+  );
 });
 
 // -----------------------------------------------------------------------------
@@ -417,6 +490,8 @@ describe("turno da IA generativa", () => {
     expect(result.outcome).toBe("HANDOFF");
     expect(result.flags).toContain("clinical_question");
     expect(ports.handoffs).toEqual([{ reason: "Pergunta de saúde: só a equipe responde", urgent: false }]);
+    // Vai o texto aprovado pela clínica, nunca o texto redigido pelo modelo.
+    expect(result.reply).toBe(DEFAULT_ASSISTANT_CONFIG.messages.clinicalDeflection);
     // O sinal do sistema foi enviado ao modelo.
     expect((clinical.requests[0]!.messages[0]!.content[0] as { text: string }).text).toContain("dúvida de saúde");
 
@@ -465,6 +540,53 @@ describe("turno da IA generativa", () => {
     expect(urgent.reply).toBe(DEFAULT_ASSISTANT_CONFIG.messages.urgentHealth);
     expect(ports.handoffs.at(-1)).toEqual({ reason: "Possível urgência de saúde relatada pelo contato", urgent: true });
     expect(model.requests).toHaveLength(0);
+  });
+
+  it("urgência com a equipe atendendo: aciona a equipe e avisa uma vez a cada 6 horas", async () => {
+    const model = new ScriptedAgentModel([]);
+    const ports = crm();
+    const first = await runAgentTurn(input("apareceu uma mancha roxa que ta espalhando no labio", { mode: "HUMAN" }), ports, testRuntime(model));
+    expect(first.outcome).toBe("HANDOFF");
+    expect(first.reply).toBe(DEFAULT_ASSISTANT_CONFIG.messages.urgentHealth);
+    expect(first.flags).toEqual(expect.arrayContaining(["urgent_health", "human_mode"]));
+
+    const again = await runAgentTurn(next("to com visao embacada", first.state, { mode: "HUMAN" }), ports, testRuntime(model));
+    expect(again.reply).toBeNull();
+    expect(again.outcome).toBe("SILENT");
+    expect(ports.handoffs.filter((handoff) => handoff.urgent)).toHaveLength(2);
+
+    const later = await runAgentTurn(
+      next("ainda to com visao embacada", again.state, { mode: "HUMAN", now: new Date(NOW.getTime() + 7 * 60 * 60_000) }),
+      ports,
+      testRuntime(model),
+    );
+    expect(later.reply).toBe(DEFAULT_ASSISTANT_CONFIG.messages.urgentHealth);
+    expect(model.requests).toHaveLength(0);
+  });
+
+  it("pergunta de saúde junto com uma confirmação: informa o agendamento e manda o texto aprovado", async () => {
+    const ports = crm({ contactKind: "lead" });
+    const contact = { ...input("").contact, kind: "lead" as const, firstName: "Ana" };
+    const propose = new ScriptedAgentModel([
+      toolCall("check_availability", { purpose: "new", appointment_ref: "", date: "", period: "afternoon", weekday: -1 }),
+      toolCall("propose_booking", { slot_ref: "S1", return_ref: "" }),
+      finalReply("Tenho terça, 03/11 às 14:00. Posso confirmar?", { intent: "schedule" }),
+    ]);
+    const first = await runAgentTurn(input("quero agendar avaliação de tarde", { contact }), ports, testRuntime(propose));
+    expect(first.state.pendingAction?.type).toBe("book");
+
+    const confirm = new ScriptedAgentModel([
+      toolCall("confirm_pending_action"),
+      // Orientação de remédio sem fonte: a checagem barra e o modelo reescreve.
+      finalReply("Agendado! E pode tomar dipirona se doer."),
+      finalReply("Agendado! Sobre a dor, a equipe vai te orientar.", { clinical_question: true }),
+    ]);
+    const second = await runAgentTurn(next("sim, pode marcar. e posso tomar remedio pra dor", first.state, { contact }), ports, testRuntime(confirm));
+    expect(ports.bookings).toHaveLength(1);
+    expect(second.flags).toContain("guard:clinical_advice");
+    expect(second.reply).not.toContain("dipirona");
+    expect(second.reply).toContain(DEFAULT_ASSISTANT_CONFIG.messages.clinicalDeflection);
+    expect(second.reply).toContain("03/11");
   });
 
   it("pergunta sem resposta aprovada: registra a pendência e, repetindo, chama a equipe", async () => {

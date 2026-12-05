@@ -6,6 +6,7 @@ import { fillTemplate, type AssistantConfig } from "@/lib/assistant-config";
 import { CONSENT_GRANTED_TEXT, type TurnResult } from "../engine";
 import { checkAgentReply } from "../guard";
 import { CLINICAL } from "../rules-model";
+import { isUrgentHealthMessage, URGENT_HANDOFF_REASON, urgentNoticeDue } from "../safety";
 import type { AppointmentOption, AssistantState } from "../state";
 import { detectConsentKeyword, normalizeText, parseOptionNumber, parseYesNo } from "../text";
 import { AssistantModelError, type KnowledgePassage } from "../types";
@@ -73,10 +74,6 @@ export interface AgentTurnResult extends TurnResult {
   toolCalls: string[];
   engine: string;
 }
-
-/** Sintomas possivelmente graves: transferência imediata, sem depender do modelo. */
-const URGENT_HEALTH =
-  /\b(falta de ar|nao consigo respirar|dificuldade (para|pra) respirar|desmai\w*|sangrando muito|sangramento (forte|intenso|que nao para)|dor (muito )?(forte|insuportavel)|muita dor|inchaco (forte|intenso)|muito inchad\w*|febre alta|perdi a visao|visao turva|nao consigo enxergar|necrose|pus|infeccionou|emergencia)\b/;
 
 const finalSchema = z.object({
   reply: z.string(),
@@ -168,24 +165,30 @@ async function runPreamble(input: AgentTurnInput, ports: AgentPorts, signals: st
     return out.result(noUsage(keywordEngine), now);
   }
 
-  if (input.mode === "HUMAN") {
-    out.flags.add("human_mode");
-    return out.result(noUsage(keywordEngine), now);
-  }
-
-  // Possível urgência de saúde: tem prioridade sobre qualquer etapa pendente — a
-  // equipe é acionada na hora, com a orientação de segurança configurada.
-  if (URGENT_HEALTH.test(normalizeText(input.text))) {
-    await ports.handoff("Possível urgência de saúde relatada pelo contato", {
+  // Possível urgência de saúde: vale em qualquer modo, inclusive com a equipe já
+  // no atendimento, e tem prioridade sobre qualquer etapa pendente — a equipe é
+  // acionada na hora (tarefa urgente), com a orientação de segurança configurada.
+  if (isUrgentHealthMessage(input.text)) {
+    await ports.handoff(URGENT_HANDOFF_REASON, {
       urgent: true,
       summary: input.memory ? `Resumo da conversa: ${input.memory}` : null,
     });
+    out.flags.add("urgent_health");
+    if (input.mode === "HUMAN") out.flags.add("human_mode");
     out.state.pendingAction = null;
     out.state.step = null;
-    out.reply = say("urgentHealth");
-    out.outcome = "HANDOFF";
-    out.flags.add("urgent_health");
+    // Com a equipe atendendo, o aviso não se repete a cada mensagem.
+    if (input.mode !== "HUMAN" || urgentNoticeDue(out.state, now)) {
+      out.reply = say("urgentHealth");
+      out.state.urgentNoticeAt = now.toISOString();
+    }
+    out.outcome = out.reply ? "HANDOFF" : "SILENT";
     return out.result(noUsage("safety"), now);
+  }
+
+  if (input.mode === "HUMAN") {
+    out.flags.add("human_mode");
+    return out.result(noUsage(keywordEngine), now);
   }
 
   if (keyword === "ambiguous_cancel") {
@@ -473,7 +476,9 @@ async function converse(session: Session): Promise<FinalAnswer | GuardBlocked> {
         booked: Boolean(toolbox.done.booked),
         rescheduled: Boolean(toolbox.done.rescheduled),
         cancelled: Boolean(toolbox.done.cancelled),
+        attendanceConfirmed: toolbox.done.attendanceConfirmed,
       },
+      hasUpcomingAppointments: input.appointments.length > 0,
       maxChars: config.agent.maxReplyChars,
       staffNames: input.staffNames,
       previousReplies: input.history
@@ -526,11 +531,12 @@ async function compose(session: Session, final: FinalAnswer): Promise<AgentTurnR
 
   if (final.urgent_health_issue) {
     if (!toolbox.done.handoff) {
-      await ports.handoff("Possível urgência de saúde relatada pelo contato", { urgent: true, summary: toolbox.handoffSummary() });
+      await ports.handoff(URGENT_HANDOFF_REASON, { urgent: true, summary: toolbox.handoffSummary() });
     }
     out.state.pendingAction = null;
     out.flags.add("urgent_health");
     out.reply = say(session, "urgentHealth");
+    out.state.urgentNoticeAt = input.now.toISOString();
     out.outcome = "HANDOFF";
     return finish(session);
   }
@@ -550,8 +556,14 @@ async function compose(session: Session, final: FinalAnswer): Promise<AgentTurnR
   if (toolbox.done.executionError && !toolbox.done.handoff) {
     await handoff("Falha ao executar uma ação pedida pelo contato", `execution_error:${toolbox.done.executionError}`, "handoff");
   }
-  if (final.clinical_question && !toolbox.done.handoff) {
-    await handoff("Pergunta de saúde: só a equipe responde", "clinical_question", "clinicalDeflection");
+  if (final.clinical_question) {
+    // Dúvida de saúde: vai sempre o texto aprovado pela clínica, nunca o texto
+    // redigido pelo modelo (que poderia trazer orientação clínica).
+    // Uma ação de agenda concluída neste turno continua sendo informada.
+    out.reply = null;
+    if (toolbox.done.handoff) out.flags.add("clinical_question");
+    else await handoff("Pergunta de saúde: só a equipe responde", "clinical_question", "clinicalDeflection");
+    out.reply = [completedActionText(session), say(session, "clinicalDeflection")].filter(Boolean).join("\n\n");
   }
   if (final.wants_human && !toolbox.done.handoff) {
     await handoff("Pediu para falar com a equipe", null, "handoff");
@@ -618,26 +630,34 @@ function outcomeOf(toolbox: AgentToolbox, final: FinalAnswer, reply: string | nu
   return "ANSWERED";
 }
 
-/** Resposta segura quando o modelo falhou DEPOIS de o servidor gravar uma ação. */
-async function composeAfterActions(session: Session): Promise<AgentTurnResult> {
-  const { toolbox, out } = session;
-  const done = toolbox.done;
-  if (done.optedOut) {
-    out.reply = say(session, "optOutConfirmation");
-    out.outcome = "OPT_OUT";
-  } else if (done.booked) {
-    out.reply = say(session, "bookingConfirmed", {
+/** Texto aprovado da ação de agenda concluída neste turno (agendou, remarcou, cancelou), se houver. */
+function completedActionText(session: Session): string | null {
+  const done = session.toolbox.done;
+  if (done.booked) {
+    return say(session, "bookingConfirmed", {
       data: formatDateLabel(done.booked.slot.dateKey),
       hora: done.booked.slot.time,
       procedimento: done.booked.procedureName ?? "",
     });
-    out.outcome = "BOOKED";
-  } else if (done.rescheduled) {
-    out.reply = say(session, "rescheduled", { data: formatDateLabel(done.rescheduled.slot.dateKey), hora: done.rescheduled.slot.time });
-    out.outcome = "RESCHEDULED";
-  } else if (done.cancelled) {
-    out.reply = say(session, "appointmentCancelled", { data: done.cancelled.dateLabel, hora: done.cancelled.time });
-    out.outcome = "APPOINTMENT_CANCELLED";
+  }
+  if (done.rescheduled) {
+    return say(session, "rescheduled", { data: formatDateLabel(done.rescheduled.slot.dateKey), hora: done.rescheduled.slot.time });
+  }
+  if (done.cancelled) return say(session, "appointmentCancelled", { data: done.cancelled.dateLabel, hora: done.cancelled.time });
+  return null;
+}
+
+/** Resposta segura quando o modelo falhou DEPOIS de o servidor gravar uma ação. */
+async function composeAfterActions(session: Session): Promise<AgentTurnResult> {
+  const { toolbox, out } = session;
+  const done = toolbox.done;
+  const actionText = completedActionText(session);
+  if (done.optedOut) {
+    out.reply = say(session, "optOutConfirmation");
+    out.outcome = "OPT_OUT";
+  } else if (actionText) {
+    out.reply = actionText;
+    out.outcome = done.booked ? "BOOKED" : done.rescheduled ? "RESCHEDULED" : "APPOINTMENT_CANCELLED";
   } else if (done.handoff) {
     out.reply = done.handoff.urgent ? say(session, "urgentHealth") : say(session, "handoff");
     out.outcome = "HANDOFF";

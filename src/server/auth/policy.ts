@@ -1,6 +1,7 @@
 import "server-only";
 
 import { getServerEnv } from "@/server/env";
+import { hasTrustedClientIp } from "@/server/request-meta";
 
 import { DEFAULT_LOGIN_THROTTLE_POLICY, type LoginThrottlePolicy } from "./login-throttle";
 import type { SessionPolicy } from "./session-store";
@@ -17,5 +18,6 @@ export function getSessionPolicy(): SessionPolicy {
 }
 
 export function getLoginThrottlePolicy(): LoginThrottlePolicy {
-  return { ...DEFAULT_LOGIN_THROTTLE_POLICY, ipLimitEnabled: getServerEnv().TRUST_PROXY };
+  // No Cloudflare o IP vem da borda (confiável): o limite por IP vale sempre lá.
+  return { ...DEFAULT_LOGIN_THROTTLE_POLICY, ipLimitEnabled: hasTrustedClientIp() };
 }

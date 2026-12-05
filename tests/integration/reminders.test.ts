@@ -8,6 +8,7 @@ import { getContentKeyring } from "@/server/crypto/content-key";
 import { createAppointment } from "@/server/services/appointments";
 import {
   cancelReminder,
+  MAX_RETURN_REMINDER_DELAY_MS,
   processReminderQueue,
   retryDelayMs,
   retryReminder,
@@ -76,6 +77,21 @@ describe("fila de lembretes", () => {
     const summary = await processReminderQueue(db, deps(null), { now: DUE });
     expect(summary.skippedReason).toMatch(/desativada/);
     expect((await db.reminder.findUniqueOrThrow({ where: { id: reminder.id } })).status).toBe("PENDING");
+  });
+
+  it("lembrete de retorno atrasado demais (WhatsApp desligado por dias) é cancelado, não enviado", async () => {
+    const patient = await createTestPatient(db, { whatsappOptIn: true });
+    const patientReturn = await db.patientReturn.create({
+      data: { patientId: patient.id, kind: "CUSTOM", title: "Retorno", dueDate: new Date("2026-11-01") },
+    });
+    const late = await db.reminder.create({
+      data: { kind: "RETURN", patientId: patient.id, returnId: patientReturn.id, scheduledFor: new Date(DUE.getTime() - MAX_RETURN_REMINDER_DELAY_MS - 60_000) },
+    });
+    const provider = new FakeCloudProvider();
+    const summary = await processReminderQueue(db, deps(provider), { now: DUE });
+    expect(summary).toMatchObject({ claimed: 1, cancelled: 1, sent: 0 });
+    expect(provider.sent).toHaveLength(0);
+    expect((await db.reminder.findUniqueOrThrow({ where: { id: late.id } })).lastError).toMatch(/atrasado demais/);
   });
 
   it("só processa lembretes vencidos", async () => {

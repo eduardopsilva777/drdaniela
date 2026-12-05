@@ -23,7 +23,7 @@ export function ProcedureActiveToggle({
 
   if (!isActive) {
     return (
-      <Button variant="ghost" size="sm" disabled={pending} onClick={() => run(procedureId, true)}>
+      <Button variant="ghost" size="sm" aria-label={`Reativar ${name}`} disabled={pending} onClick={() => run(procedureId, true)}>
         Reativar
       </Button>
     );
@@ -31,7 +31,7 @@ export function ProcedureActiveToggle({
 
   return (
     <>
-      <Button variant="ghost" size="sm" onClick={() => setConfirmOpen(true)}>
+      <Button variant="ghost" size="sm" aria-label={`Desativar ${name}`} onClick={() => setConfirmOpen(true)}>
         Desativar
       </Button>
       <ConfirmDialog

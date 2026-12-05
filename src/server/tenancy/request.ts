@@ -22,10 +22,22 @@ export type RequestClinic =
   | { kind: "root" }
   | { kind: "unknown" };
 
+interface CachedLookup {
+  clinic: Clinic | null;
+  expiresAt: number;
+}
+
 const globalForTenancy = globalThis as unknown as {
   __clinniRegistryPool?: pg.Pool;
-  __clinniClinicLookups?: Map<string, { clinic: Clinic | null; expiresAt: number }>;
+  /** Endereços de clínicas cadastradas. */
+  __clinniClinicLookups?: Map<string, CachedLookup>;
+  /** Endereços sem clínica (separados: endereços aleatórios não expulsam os reais). */
+  __clinniMissingLookups?: Map<string, CachedLookup>;
 };
+
+/** Limites da memória de endereços. Ao passar, sai o usado há mais tempo. */
+const MAX_CLINIC_LOOKUPS = 1_000;
+const MAX_MISSING_LOOKUPS = 1_000;
 
 /** Quanto tempo o cadastro fica em memória: desativar uma clínica vale em até 30 s. */
 const LOOKUP_TTL_MS = 30_000;
@@ -44,15 +56,39 @@ export function getRegistryPool(): pg.Pool {
   return globalForTenancy.__clinniRegistryPool;
 }
 
+/** Guarda no fim do Map (ordem de inserção = ordem de uso) e corta o mais antigo. */
+function remember(map: Map<string, CachedLookup>, slug: string, value: CachedLookup, max: number) {
+  map.delete(slug);
+  map.set(slug, value);
+  while (map.size > max) map.delete(map.keys().next().value!);
+}
+
 async function lookupClinic(slug: string): Promise<Clinic | null> {
-  const lookups = (globalForTenancy.__clinniClinicLookups ??= new Map());
-  const cached = lookups.get(slug);
-  if (cached && cached.expiresAt > Date.now()) return cached.clinic;
+  const known = (globalForTenancy.__clinniClinicLookups ??= new Map());
+  const missing = (globalForTenancy.__clinniMissingLookups ??= new Map());
+  const now = Date.now();
+  for (const [map, max] of [
+    [known, MAX_CLINIC_LOOKUPS],
+    [missing, MAX_MISSING_LOOKUPS],
+  ] as const) {
+    const cached = map.get(slug);
+    if (cached && cached.expiresAt > now) {
+      remember(map, slug, cached, max);
+      return cached.clinic;
+    }
+  }
   const clinic = await findClinicBySlug(getRegistryPool(), slug);
   // Endereços inexistentes também ficam em memória (evita consultas repetidas),
-  // com limite de tamanho para não crescer com endereços aleatórios.
-  if (lookups.size > 1_000) lookups.clear();
-  lookups.set(slug, { clinic, expiresAt: Date.now() + LOOKUP_TTL_MS });
+  // numa lista à parte: uma enxurrada de endereços aleatórios só expulsa outros
+  // endereços inexistentes, nunca as clínicas de verdade.
+  const entry = { clinic, expiresAt: Date.now() + LOOKUP_TTL_MS };
+  if (clinic) {
+    missing.delete(slug);
+    remember(known, slug, entry, MAX_CLINIC_LOOKUPS);
+  } else {
+    known.delete(slug);
+    remember(missing, slug, entry, MAX_MISSING_LOOKUPS);
+  }
   return clinic;
 }
 

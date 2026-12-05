@@ -24,8 +24,11 @@ import {
 
 import { assertPermission, auditContext, type Actor } from "./context";
 import { pauseFollowUpsOnReply } from "./reminders";
-import { completeHandoffTasks } from "./tasks";
+import { completeHandoffTasks, openTask } from "./tasks";
 import { applyTemplateStatusFromMeta } from "./templates";
+
+/** Texto que substitui anotações do assistente apagadas a pedido do titular. */
+export const ERASED_NOTE = "Anotação do assistente apagada a pedido do titular (LGPD).";
 
 /** Regra do WhatsApp: mensagens livres só até 24h após a última mensagem do contato. */
 export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -326,6 +329,57 @@ async function attemptTextSend(
 }
 
 /** Reenvia mensagens automáticas com falha temporária (janela de 24h conferida de novo). */
+/** Mensagens de texto automáticas que podem ser reenviadas (modelos seguem pela fila de lembretes). */
+const AUTOMATED_TEXT_ORIGINS: MessageOrigin[] = ["ASSISTANT", "SYSTEM", "FOLLOW_UP"];
+
+/** Primeira tentativa que não terminou depois deste tempo: resultado desconhecido. */
+const INTERRUPTED_SEND_MS = 10 * 60_000;
+
+/**
+ * Primeiro envio interrompido (processo caiu depois de gravar a mensagem e
+ * antes de saber o resultado): fica PENDENTE com 0 tentativas e nunca seria
+ * reenviado. Não dá para saber se saiu; marca como falha e avisa a equipe
+ * para conferir a conversa — nunca reenvia às cegas.
+ */
+async function failInterruptedFirstSends(db: DbClient, now: Date): Promise<number> {
+  const stuck = await db.whatsAppMessage.findMany({
+    where: {
+      direction: "OUTBOUND",
+      origin: { in: AUTOMATED_TEXT_ORIGINS },
+      status: "PENDING",
+      attempts: 0,
+      createdAt: { lt: new Date(now.getTime() - INTERRUPTED_SEND_MS) },
+    },
+    take: 25,
+    select: { id: true, conversationId: true, conversation: { select: { patientId: true, leadId: true } } },
+  });
+  let failed = 0;
+  for (const message of stuck) {
+    const updated = await db.whatsAppMessage.updateMany({
+      where: { id: message.id, status: "PENDING", attempts: 0 },
+      data: {
+        status: "FAILED",
+        failedAt: now,
+        nextAttemptAt: null,
+        errorCode: "unknown_previous_attempt",
+        errorMessage: "Envio interrompido sem resultado conhecido; não foi reenviada.",
+      },
+    });
+    if (updated.count === 0) continue;
+    failed += 1;
+    await openTask(db, {
+      kind: "AUTOMATION_FAILURE",
+      title: "Resposta automática sem confirmação de envio",
+      details: "O envio foi interrompido e não se sabe se a mensagem chegou. Confira a conversa e responda, se for o caso.",
+      conversationId: message.conversationId,
+      patientId: message.conversation.patientId,
+      leadId: message.conversation.leadId,
+      dedupeKey: `interrupted-send:${message.conversationId}`,
+    });
+  }
+  return failed;
+}
+
 export async function retryAutomatedMessages(
   db: DbClient,
   provider: WhatsAppProvider | null,
@@ -335,10 +389,12 @@ export async function retryAutomatedMessages(
 ) {
   const summary = { retried: 0, sent: 0, failed: 0 };
   if (!provider) return summary;
+  summary.failed += await failInterruptedFirstSends(db, now);
   const due = await db.whatsAppMessage.findMany({
     where: {
       direction: "OUTBOUND",
-      origin: { in: ["ASSISTANT", "SYSTEM"] },
+      origin: { in: AUTOMATED_TEXT_ORIGINS },
+      type: "TEXT",
       status: "PENDING",
       attempts: { gte: 1, lt: MAX_MESSAGE_ATTEMPTS },
       nextAttemptAt: { lte: now },
@@ -480,9 +536,13 @@ export async function applyStatusEvent(db: DbClient, event: StatusEvent) {
  * Processa um payload de webhook já autenticado (assinatura válida).
  * Cada evento é registrado com uma chave única: reentregas da Meta são ignoradas.
  */
-export async function processWebhookPayload(db: DbClient, payload: WebhookPayload) {
+export async function processWebhookPayload(
+  db: DbClient,
+  payload: WebhookPayload,
+  options: { phoneNumberId?: string | null } = {},
+) {
   const summary = { received: 0, processed: 0, duplicates: 0, failed: 0 };
-  for (const event of extractWebhookEvents(payload)) {
+  for (const event of extractWebhookEvents(payload, options)) {
     summary.received += 1;
     const eventKey = webhookEventKey(event);
     const registered = await db.webhookEvent.createMany({
@@ -594,27 +654,53 @@ export async function setConversationMode(
  * as mensagens e o estado do assistente, mantendo apenas metadados técnicos e o
  * histórico de consentimento/descadastro (necessário para continuar
  * respeitando o pedido de não receber mensagens — art. 16, I).
+ *
+ * Também apaga o que foi tirado da conversa: detalhes das tarefas da equipe
+ * (o resumo do encaminhamento repete o que a pessoa escreveu), o motivo do
+ * encaminhamento e as anotações que o assistente registrou na ficha.
  */
 export async function eraseConversationContent(db: DbClient, actor: Actor, conversationId: string) {
   assertPermission(actor, "whatsapp:erase");
   return db.$transaction(async (tx) => {
-    const conversation = await tx.whatsAppConversation.findUnique({ where: { id: conversationId }, select: { id: true } });
+    const conversation = await tx.whatsAppConversation.findUnique({
+      where: { id: conversationId },
+      select: { id: true, patientId: true, leadId: true },
+    });
     if (!conversation) throw new NotFoundError("Conversa");
     const messages = await tx.whatsAppMessage.updateMany({
       where: { conversationId },
       data: { body: null },
     });
     await tx.knowledgeGap.deleteMany({ where: { conversationId } });
+    const tasks = await tx.staffTask.updateMany({ where: { conversationId, details: { not: null } }, data: { details: null } });
     await tx.whatsAppConversation.update({
       where: { id: conversationId },
-      data: { contactName: null, assistantState: { v: 1 }, assistantMemory: null, assistantMemoryUpdatedAt: null, unreadCount: 0 },
+      data: {
+        contactName: null,
+        assistantState: { v: 1 },
+        assistantMemory: null,
+        assistantMemoryUpdatedAt: null,
+        handoffReason: null,
+        unreadCount: 0,
+      },
     });
+    // Anotações do assistente na ficha (vindas da conversa), não as da equipe.
+    const owners = [
+      ...(conversation.patientId ? [{ patientId: conversation.patientId }] : []),
+      ...(conversation.leadId ? [{ leadId: conversation.leadId }] : []),
+    ];
+    const notes = owners.length
+      ? await tx.interaction.updateMany({
+          where: { OR: owners, type: "WHATSAPP", author: { role: "ASSISTANT" }, content: { not: ERASED_NOTE } },
+          data: { content: ERASED_NOTE },
+        })
+      : { count: 0 };
     await recordAudit(tx, {
       ...auditContext(actor),
       action: "whatsapp.conversation.erase",
       entityType: "whatsapp_conversation",
       entityId: conversationId,
-      metadata: { messages: messages.count },
+      metadata: { messages: messages.count, tasks: tasks.count, notes: notes.count },
     });
     return { messages: messages.count };
   });

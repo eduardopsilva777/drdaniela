@@ -34,6 +34,9 @@ grep -q 'runtime  = "cloudflare"' prisma/schema.prisma
 npm ci --no-audit --no-fund
 npx prisma generate
 
+# Argon2id das senhas: WebAssembly pré-compilado (o Workers não compila na hora).
+node scripts/cloudflare-hash-wasm.mjs
+
 # O motor de consultas do Prisma (WebAssembly) vira um pacote externo ao Next.
 # Se o Turbopack carregar o .wasm, o rastreio de arquivos passa a abranger o
 # projeto inteiro e o OpenNext embute todo .wasm do node_modules (CLI do

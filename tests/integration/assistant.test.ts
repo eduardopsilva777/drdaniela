@@ -19,6 +19,7 @@ import { saveAssistantConfig } from "@/server/services/assistant-settings";
 import { approveKnowledgeVersion, createKnowledgeEntry } from "@/server/services/knowledge";
 import { updateStaffAccount } from "@/server/services/users";
 import {
+  ERASED_NOTE,
   eraseConversationContent,
   processWebhookPayload,
   recordInboundMessage,
@@ -535,7 +536,19 @@ describe("permissões e conta de sistema", () => {
 
     const { conversationId } = await receive(uniquePhone(), "meu cpf é 123.456.789-09");
     await expect(eraseConversationContent(db, team.asReception, conversationId)).rejects.toBeInstanceOf(AuthorizationError);
+    // O que foi tirado da conversa também sai: tarefa, motivo e anotação do assistente.
+    const patient = await createTestPatient(db);
+    await db.whatsAppConversation.update({ where: { id: conversationId }, data: { patientId: patient.id, handoffReason: "quer falar do cpf" } });
+    await db.staffTask.create({ data: { kind: "HANDOFF", title: "Atender", details: "resumo: cpf 123", conversationId } });
+    const assistant = await getAssistantActor(db);
+    await db.interaction.create({ data: { patientId: patient.id, type: "WHATSAPP", content: "disse que quer agendar", authorId: assistant.id } });
+    await db.interaction.create({ data: { patientId: patient.id, type: "NOTE", content: "anotação da equipe", authorId: team.admin.id } });
+
     await eraseConversationContent(db, team.asAdmin, conversationId);
     expect((await db.whatsAppMessage.findFirstOrThrow()).body).toBeNull();
+    expect((await db.staffTask.findFirstOrThrow()).details).toBeNull();
+    expect((await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversationId } })).handoffReason).toBeNull();
+    const notes = await db.interaction.findMany({ where: { patientId: patient.id }, orderBy: { type: "asc" } });
+    expect(notes.map((note) => note.content).sort()).toEqual(["anotação da equipe", ERASED_NOTE].sort());
   });
 });

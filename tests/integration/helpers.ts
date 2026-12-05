@@ -19,7 +19,10 @@ export function createTestDb(): DbClient {
   return createPrismaClient(url);
 }
 
-/** Esvazia todas as tabelas (TRUNCATE não aciona o trigger da auditoria). */
+/**
+ * Esvazia todas as tabelas. A auditoria bloqueia TRUNCATE; só aqui, num banco
+ * de teste descartável, a sessão libera de propósito (migração 20261205120000).
+ */
 export async function resetDatabase(db: DbClient): Promise<void> {
   const tables = await db.$queryRaw<Array<{ tablename: string }>>`
     SELECT tablename FROM pg_tables
@@ -27,7 +30,10 @@ export async function resetDatabase(db: DbClient): Promise<void> {
   `;
   if (tables.length === 0) return;
   const list = tables.map(({ tablename }) => `"public"."${tablename}"`).join(", ");
-  await db.$executeRawUnsafe(`TRUNCATE TABLE ${list} RESTART IDENTITY CASCADE`);
+  await db.$transaction([
+    db.$executeRawUnsafe("SET LOCAL clinni.allow_audit_truncate = 'on'"),
+    db.$executeRawUnsafe(`TRUNCATE TABLE ${list} RESTART IDENTITY CASCADE`),
+  ]);
 }
 
 let cachedHash: Promise<string> | undefined;

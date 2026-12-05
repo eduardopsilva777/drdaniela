@@ -31,7 +31,8 @@
 		"binding": "IMAGES"
 	},
 	// Conexão com o PostgreSQL (Supabase, São Paulo) pelo pool do Cloudflare.
-	// Criado com: npx wrangler hyperdrive create clinni-db --connection-string="…"
+	// Criado com: npx wrangler hyperdrive create clinni-db --connection-string="…" --caching-disabled
+	// (sem cache de consultas: leituras logo após uma escrita precisam ver o dado novo).
 	"hyperdrive": [
 		{
 			"binding": "HYPERDRIVE",

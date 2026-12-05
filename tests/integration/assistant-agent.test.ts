@@ -10,7 +10,9 @@ import { processAssistantQueue, type AssistantDependencies } from "@/server/serv
 import { ASSISTANT_USER_ID } from "@/server/services/assistant-actor";
 import { createReturn } from "@/server/services/care-plan";
 import { scheduleFollowUps } from "@/server/services/follow-ups";
+import { monthlyAiSpendMicros } from "@/server/services/assistant-budget";
 import { approveKnowledgeVersion, createKnowledgeEntry } from "@/server/services/knowledge";
+import { testKnowledgeQuestionWithAgent } from "@/server/services/knowledge-test";
 import { addPatientNote } from "@/server/services/patients";
 import { completeTask } from "@/server/services/tasks";
 import { recordInboundMessage } from "@/server/services/whatsapp";
@@ -290,6 +292,27 @@ describe("IA conversacional ponta a ponta", () => {
     expect(model.requests).toHaveLength(0);
     expect(await db.staffTask.count({ where: { title: "Limite mensal de gasto com IA atingido" } })).toBe(1);
     expect(provider.sent.at(-1)!.body).toContain("R$ 1.200,00");
+  });
+
+  it("teste da base de conhecimento com IA: entra no gasto do mês e respeita o limite", async () => {
+    const team = await createTeam(db);
+    await setupClinic();
+    const model = new ScriptedAgentModel([finalReply("Olá! Posso ajudar.")]);
+    const options = { timeZone: TZ, now: at(0) };
+    await testKnowledgeQuestionWithAgent(db, team.asAdmin, testRuntime(model), { question: "vocês abrem sábado?", includeDrafts: false }, options);
+    const spent = await monthlyAiSpendMicros(db, TZ, at(1));
+    expect(spent).toBeGreaterThan(0);
+
+    // Gasto do mês já no limite: o teste é recusado sem chamar o provedor.
+    const seed = await db.whatsAppConversation.create({ data: { contactPhone: uniquePhone() } });
+    await db.assistantRun.create({
+      data: { conversationId: seed.id, kind: "FOLLOW_UP", followUpKey: "seed", status: "COMPLETED", costMicros: 60_000_000, createdAt: at(-60) },
+    });
+    const blocked = new ScriptedAgentModel([finalReply("não deveria")]);
+    await expect(
+      testKnowledgeQuestionWithAgent(db, team.asAdmin, testRuntime(blocked), { question: "vocês abrem sábado?", includeDrafts: false }, options),
+    ).rejects.toMatchObject({ code: "ai_budget_exceeded" });
+    expect(blocked.requests).toHaveLength(0);
   });
 
   it("falha temporária da IA: nova tentativa com o consumo registrado; esgotadas, a equipe assume", async () => {

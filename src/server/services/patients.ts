@@ -13,6 +13,7 @@ import { DomainError, NotFoundError } from "@/server/errors";
 
 import { recordStaffConsentChange } from "./consent";
 import { assertPermission, auditContext, type Actor } from "./context";
+import { relinkConversationsAfterPhoneChange } from "./conversation-links";
 import { resolveOccurredAt, type ServiceClock } from "./leads";
 
 /** Consentimentos de mensagens com histórico próprio (consent_events). */
@@ -127,7 +128,17 @@ export async function updatePatient(
 
   return db.$transaction(async (tx) => {
     const patient = await tx.patient.update({ where: { id: patientId }, data });
-    await recordAudit(tx, { ...auditContext(actor), action: "patient.update", entityType: "patient", entityId: patientId });
+    const phoneChanged = current.phone !== patient.phone;
+    const conversationsUnlinked = phoneChanged
+      ? await relinkConversationsAfterPhoneChange(tx, { patientId }, patient.phone, { linkNew: patient.isActive })
+      : 0;
+    await recordAudit(tx, {
+      ...auditContext(actor),
+      action: "patient.update",
+      entityType: "patient",
+      entityId: patientId,
+      ...(phoneChanged ? { metadata: { fields: "phone", conversationsUnlinked } } : {}),
+    });
     for (const consent of consentChanges) {
       await recordAudit(tx, {
         ...auditContext(actor),

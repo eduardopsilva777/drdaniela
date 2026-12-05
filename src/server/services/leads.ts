@@ -16,6 +16,7 @@ import { DomainError, isUniqueViolation, NotFoundError } from "@/server/errors";
 
 import { recordStaffConsentChange } from "./consent";
 import { assertPermission, auditContext, type Actor } from "./context";
+import { relinkConversationsAfterPhoneChange } from "./conversation-links";
 import { DEFAULT_REMINDER_SETTINGS, scheduleAppointmentReminder, type ReminderSettings } from "./reminders";
 
 /**
@@ -178,12 +179,14 @@ export async function updateLead(db: DbClient, actor: Actor, leadId: string, inp
   try {
     return await db.$transaction(async (tx) => {
       const lead = await tx.lead.update({ where: { id: leadId }, data });
+      const conversationsUnlinked =
+        current.phone !== lead.phone ? await relinkConversationsAfterPhoneChange(tx, { leadId }, lead.phone) : 0;
       await recordAudit(tx, {
         ...auditContext(actor),
         action: "lead.update",
         entityType: "lead",
         entityId: leadId,
-        metadata: { fields: changed.join(",") },
+        metadata: { fields: changed.join(","), ...(conversationsUnlinked ? { conversationsUnlinked } : {}) },
       });
       if (input.whatsappOptIn !== current.whatsappOptIn) {
         await recordStaffConsentChange(tx, {
@@ -227,6 +230,18 @@ export async function changeLeadStatus(db: DbClient, actor: Actor, change: LeadS
     if (lead.status === change.status) return lead;
 
     const isLost = change.status === "LOST";
+    if (isLost) {
+      // Perdido com horário marcado deixaria o horário na agenda sem lembrete
+      // (o contato fica inativo para mensagens). A equipe decide o agendamento antes.
+      const upcoming = await tx.appointment.count({
+        where: { leadId: lead.id, status: { in: ["SCHEDULED", "CONFIRMED"] }, startsAt: { gt: now } },
+      });
+      if (upcoming > 0) {
+        throw new DomainError("Este lead tem agendamento marcado. Cancele ou conclua o agendamento na agenda antes de marcar como perdido.", {
+          code: "has_upcoming_appointment",
+        });
+      }
+    }
     // Atualização condicional: se outra pessoa mudou a etapa no meio do caminho, nada é sobrescrito.
     const updated = await tx.lead.updateMany({
       where: { id: lead.id, status: lead.status },

@@ -28,6 +28,8 @@ describe("hash de senhas (Argon2id)", () => {
 
   it("trata hash malformado como senha incorreta, sem lançar erro", async () => {
     await expect(verifyPassword("nao-e-um-hash", "qualquer")).resolves.toBe(false);
+    await expect(verifyPassword("$2b$10$abcdefghijklmnopqrstuv", "qualquer")).resolves.toBe(false);
+    await expect(verifyPassword("$argon2id$v=19$m=19456,t=2,p=1$", "qualquer")).resolves.toBe(false);
   });
 
   it("indica rehash quando o hash foi gerado com parâmetros mais fracos", async () => {

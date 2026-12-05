@@ -92,6 +92,26 @@ describe("cadastro de pacientes", () => {
     expect(stored).toMatchObject({ whatsappOptIn: false, whatsappOptInAt: CLOCK.now });
   });
 
+  it("trocar o telefone desliga a conversa do número antigo e liga a do novo", async () => {
+    const team = await createTeam(db);
+    const patient = await createPatient(db, team.asReception, patientInput({ phone: "11 91234-5678" }), CLOCK);
+    const oldConversation = await db.whatsAppConversation.create({
+      data: { contactPhone: patient.phone, patientId: patient.id },
+    });
+    const newConversation = await db.whatsAppConversation.create({ data: { contactPhone: "+5511998887777" } });
+
+    await updatePatient(db, team.asReception, patient.id, patientInput({ phone: "11 99888-7777" }), CLOCK);
+
+    const [before, after] = await Promise.all([
+      db.whatsAppConversation.findUniqueOrThrow({ where: { id: oldConversation.id } }),
+      db.whatsAppConversation.findUniqueOrThrow({ where: { id: newConversation.id } }),
+    ]);
+    expect(before.patientId).toBeNull();
+    expect(after.patientId).toBe(patient.id);
+    const audit = await db.auditLog.findFirstOrThrow({ where: { action: "patient.update", entityId: patient.id } });
+    expect(audit.metadata).toMatchObject({ fields: "phone", conversationsUnlinked: 1 });
+  });
+
   it("inativar exige permissão, preserva o cadastro e cancela lembretes", async () => {
     const team = await createTeam(db);
     const patient = await createTestPatient(db, { whatsappOptIn: true });

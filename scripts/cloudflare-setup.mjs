@@ -191,9 +191,14 @@ async function setupDatabase() {
   // 1. Hyperdrive (pool de conexões do Cloudflare)
   if (readWrangler().includes(PLACEHOLDER)) {
     console.log("\n1/3 Criando a conexão no Cloudflare (Hyperdrive)...");
-    const result = run(bin.wrangler, ["hyperdrive", "create", HYPERDRIVE_NAME, `--connection-string=${url.toString()}`], {
-      capture: true,
-    });
+    // Sem cache de consultas: com ele, leituras logo após uma escrita (sessão
+    // encerrada, conta desativada, listas, checagem de duplicidade) podiam
+    // devolver dados de até ~75 s atrás.
+    const result = run(
+      bin.wrangler,
+      ["hyperdrive", "create", HYPERDRIVE_NAME, `--connection-string=${url.toString()}`, "--caching-disabled"],
+      { capture: true },
+    );
     const output = redact(`${result.stdout}\n${result.stderr}`, url);
     const id = /\b[0-9a-f]{32}\b/.exec(result.stdout ?? "")?.[0];
     if (result.status !== 0 || !id) {
@@ -285,9 +290,24 @@ async function setupSecrets() {
   console.log("\nPronto.\n");
 }
 
+/**
+ * Só as migrações (atualizações de versão que mudam o banco). Pede o endereço
+ * do Supabase como o setup; a senha é digitada sem aparecer na tela.
+ */
+async function migrateDatabase() {
+  console.log("\nClinni — atualizar as tabelas do banco (Supabase)\n");
+  const url = await readDatabaseUrl();
+  const migrate = run(bin.prisma, ["migrate", "deploy"], {
+    env: productionEnv(withParams(url, { sslmode: "require" })),
+  });
+  if (migrate.status !== 0) throw new Error("As migrações falharam (veja a mensagem acima).");
+  console.log("\nPronto.\n");
+}
+
 const command = process.argv[2] ?? "db";
 try {
   if (command === "secrets") await setupSecrets();
+  else if (command === "migrate") await migrateDatabase();
   else await setupDatabase();
 } catch (error) {
   console.error(`\nErro: ${error instanceof Error ? error.message : String(error)}\n`);

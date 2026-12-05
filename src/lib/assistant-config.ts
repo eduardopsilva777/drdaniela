@@ -157,13 +157,19 @@ export const assistantConfigSchema = z.object({
     maxOptions: z.number().int().min(2).max(6),
   }),
   /** Mensagens iniciadas pela clínica (lembretes e acompanhamento). */
-  proactive: z.object({
-    allowedWeekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7),
-    startTime: timeOfDay,
-    endTime: timeOfDay,
-    maxPerDay: z.number().int().min(1).max(5),
-    maxPerWeek: z.number().int().min(1).max(14),
-  }),
+  proactive: z
+    .object({
+      allowedWeekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+      startTime: timeOfDay,
+      endTime: timeOfDay,
+      maxPerDay: z.number().int().min(1).max(5),
+      maxPerWeek: z.number().int().min(1).max(14),
+    })
+    // Início depois do fim deixaria a janela vazia: lembretes adiados para sempre.
+    .refine((value) => value.startTime < value.endTime, {
+      message: "O horário de início precisa ser antes do horário de fim.",
+      path: ["endTime"],
+    }),
   limits: z.object({
     /** Respostas automáticas por conversa por hora (proteção contra repetição e outros robôs). */
     maxRepliesPerHour: z.number().int().min(5).max(60),

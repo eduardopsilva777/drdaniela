@@ -93,7 +93,7 @@ export function ReturnActions({
       ) : null}
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="sm" aria-label={`Mais ações para ${item.title}`}>
+          <Button variant="ghost" size="sm" aria-label={`Registrar: mais ações para ${item.title}`}>
             Registrar
             <ChevronDown aria-hidden />
           </Button>
