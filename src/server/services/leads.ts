@@ -4,6 +4,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { LeadStatus } from "@/generated/prisma/enums";
 import { dateKeyToDbDate, timeOf, zonedDateTime } from "@/lib/datetime";
 import { LEAD_STATUS_LABELS } from "@/lib/labels";
+import { phoneVariants } from "@/lib/phone";
 import type {
   InteractionInput,
   LeadConvertInput,
@@ -62,10 +63,15 @@ function duplicateLeadError(lead: { id: string; name: string }): DomainError {
 }
 
 async function assertPhoneAvailable(db: DbExecutor, phone: string, excludeLeadId?: string) {
-  const lead = await db.lead.findUnique({ where: { phone }, select: { id: true, name: true } });
-  if (lead && lead.id !== excludeLeadId) throw duplicateLeadError(lead);
+  // Com ou sem o nono dígito do celular é o mesmo número.
+  const variants = phoneVariants(phone);
+  const lead = await db.lead.findFirst({
+    where: { phone: { in: variants }, ...(excludeLeadId ? { id: { not: excludeLeadId } } : {}) },
+    select: { id: true, name: true },
+  });
+  if (lead) throw duplicateLeadError(lead);
 
-  const patient = await db.patient.findFirst({ where: { phone }, select: { id: true, fullName: true } });
+  const patient = await db.patient.findFirst({ where: { phone: { in: variants } }, select: { id: true, fullName: true } });
   if (patient) {
     const message = `Este telefone já está no cadastro de paciente de ${patient.fullName}. Registre o novo interesse na ficha do paciente.`;
     throw new DomainError(message, {
@@ -375,7 +381,7 @@ export async function findPatientMatchesForLead(db: DbClient, leadId: string) {
   const lead = await db.lead.findUnique({ where: { id: leadId }, select: { phone: true } });
   if (!lead) throw new NotFoundError("Lead");
   return db.patient.findMany({
-    where: { phone: lead.phone, lead: { is: null } },
+    where: { phone: { in: phoneVariants(lead.phone) }, lead: { is: null } },
     select: { id: true, fullName: true, createdAt: true },
     take: 5,
   });
@@ -414,7 +420,7 @@ export async function convertLeadToPatient(
         patientId = existing.id;
       } else {
         const samePhone = await tx.patient.findFirst({
-          where: { phone: lead.phone },
+          where: { phone: { in: phoneVariants(lead.phone) } },
           select: { id: true, fullName: true },
         });
         if (samePhone && !input.confirmDuplicatePhone) {

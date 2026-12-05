@@ -14,6 +14,7 @@ import {
   zonedDateTime,
 } from "@/lib/datetime";
 import { firstName } from "@/lib/format";
+import { phoneVariants } from "@/lib/phone";
 import type { TemplateParameter } from "@/lib/labels";
 import { recordAudit } from "@/server/audit";
 import type { DbClient, DbExecutor } from "@/server/db/prisma";
@@ -116,11 +117,11 @@ async function loadRecipient(tx: Tx, subject: { patientId?: string | null; leadI
     }
   }
   if (!recipient) return null;
-  const conversation = await tx.whatsAppConversation.findUnique({
-    where: { contactPhone: recipient.phone },
-    select: { optedOutAt: true },
+  // Descadastro feito pelo número com ou sem o nono dígito vale para os dois.
+  const optedOut = await tx.whatsAppConversation.count({
+    where: { contactPhone: { in: phoneVariants(recipient.phone) }, optedOutAt: { not: null } },
   });
-  return { ...recipient, optedOut: Boolean(conversation?.optedOutAt) };
+  return { ...recipient, optedOut: optedOut > 0 };
 }
 
 function canMessage(recipient: Recipient | null): recipient is Recipient {
@@ -376,7 +377,7 @@ async function claimDueReminders(db: DbClient, now: Date, limit: number, channel
 export function countProactive(db: DbClient, phone: string, since: Date) {
   return db.whatsAppMessage.count({
     where: {
-      conversation: { contactPhone: phone },
+      conversation: { contactPhone: { in: phoneVariants(phone) } },
       direction: "OUTBOUND",
       origin: { in: ["REMINDER", "FOLLOW_UP"] },
       status: { not: "FAILED" },

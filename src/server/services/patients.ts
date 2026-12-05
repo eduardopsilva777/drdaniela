@@ -3,6 +3,7 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { hasPermission } from "@/lib/auth/permissions";
 import { dateKeyToDbDate } from "@/lib/datetime";
+import { phoneVariants } from "@/lib/phone";
 import type { InteractionInput } from "@/lib/validation/leads";
 import type { PatientInput, PatientNoteInput } from "@/lib/validation/patients";
 import { recordAudit } from "@/server/audit";
@@ -34,7 +35,7 @@ const CONSENTS = [
 async function assertPhoneForPatient(db: DbExecutor, phone: string, allowDuplicate: boolean, excludeId?: string) {
   if (allowDuplicate) return;
   const other = await db.patient.findFirst({
-    where: { phone, ...(excludeId ? { id: { not: excludeId } } : {}) },
+    where: { phone: { in: phoneVariants(phone) }, ...(excludeId ? { id: { not: excludeId } } : {}) },
     select: { id: true, fullName: true },
   });
   if (other) {

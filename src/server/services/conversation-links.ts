@@ -1,5 +1,6 @@
 import "server-only";
 
+import { phoneVariants } from "@/lib/phone";
 import type { DbExecutor } from "@/server/db/prisma";
 
 /**
@@ -16,24 +17,26 @@ export async function relinkConversationsAfterPhoneChange(
   options: { linkNew?: boolean } = {},
 ): Promise<number> {
   const linkNew = options.linkNew ?? true;
+  // A conversa pode estar no número com ou sem o nono dígito do celular.
+  const variants = phoneVariants(phone);
   if ("patientId" in subject) {
     const { patientId } = subject;
     const unlinked = await db.whatsAppConversation.updateMany({
-      where: { patientId, contactPhone: { not: phone } },
+      where: { patientId, contactPhone: { notIn: variants } },
       data: { patientId: null },
     });
     if (linkNew) {
-      await db.whatsAppConversation.updateMany({ where: { contactPhone: phone, patientId: null }, data: { patientId } });
+      await db.whatsAppConversation.updateMany({ where: { contactPhone: { in: variants }, patientId: null }, data: { patientId } });
     }
     return unlinked.count;
   }
   const { leadId } = subject;
   const unlinked = await db.whatsAppConversation.updateMany({
-    where: { leadId, contactPhone: { not: phone } },
+    where: { leadId, contactPhone: { notIn: variants } },
     data: { leadId: null },
   });
   if (linkNew) {
-    await db.whatsAppConversation.updateMany({ where: { contactPhone: phone, leadId: null }, data: { leadId } });
+    await db.whatsAppConversation.updateMany({ where: { contactPhone: { in: variants }, leadId: null }, data: { leadId } });
   }
   return unlinked.count;
 }

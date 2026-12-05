@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { ConsentPurpose, ConsentSource } from "@/generated/prisma/enums";
+import { phoneVariants } from "@/lib/phone";
 import { recordAudit } from "@/server/audit";
 import type { DbClient, DbExecutor } from "@/server/db/prisma";
 
@@ -66,29 +67,31 @@ export async function applyOptOut(db: DbClient, change: ContactChange) {
     });
     if (!conversation) return { changed: false };
     const phone = conversation.contactPhone;
+    // O descadastro vale para o número com ou sem o nono dígito do celular
+    // (o WhatsApp pode chegar sem ele e o cadastro estar com ele).
+    const variants = phoneVariants(phone);
 
-    await tx.whatsAppConversation.update({ where: { id: conversation.id }, data: { optedOutAt: change.now } });
+    await tx.whatsAppConversation.updateMany({
+      where: { OR: [{ id: conversation.id }, { contactPhone: { in: variants }, optedOutAt: null }] },
+      data: { optedOutAt: change.now },
+    });
 
     const patients = await tx.patient.findMany({
-      where: { phone },
+      where: { phone: { in: variants } },
       select: { id: true, whatsappOptIn: true, marketingOptIn: true },
     });
-    const lead = await tx.lead.findUnique({ where: { phone }, select: { id: true, whatsappOptIn: true } });
+    const leads = await tx.lead.findMany({ where: { phone: { in: variants } }, select: { id: true, phone: true, whatsappOptIn: true } });
+    const lead = leads.find((item) => item.phone === phone) ?? leads[0];
 
     await tx.patient.updateMany({
-      where: { phone, OR: [{ whatsappOptIn: true }, { marketingOptIn: true }] },
+      where: { phone: { in: variants }, OR: [{ whatsappOptIn: true }, { marketingOptIn: true }] },
       data: { whatsappOptIn: false, whatsappOptInAt: change.now, marketingOptIn: false, marketingOptInAt: change.now },
     });
-    if (lead?.whatsappOptIn) {
-      await tx.lead.update({ where: { id: lead.id }, data: { whatsappOptIn: false, whatsappOptInAt: null } });
-    }
+    await tx.lead.updateMany({ where: { phone: { in: variants }, whatsappOptIn: true }, data: { whatsappOptIn: false, whatsappOptInAt: null } });
 
     // Nada proativo sai mais para este número: lembretes e etapas pendentes são cancelados.
     const reason = "Contato pediu para não receber mensagens (descadastro).";
-    const subjects = [
-      ...patients.map((patient) => ({ patientId: patient.id })),
-      ...(lead ? [{ leadId: lead.id }] : []),
-    ];
+    const subjects = [...patients.map((patient) => ({ patientId: patient.id })), ...leads.map((item) => ({ leadId: item.id }))];
     if (subjects.length > 0) {
       await tx.reminder.updateMany({
         where: { OR: subjects, status: { in: ["PENDING", "PAUSED"] }, channel: "WHATSAPP" },
@@ -184,7 +187,7 @@ export async function recordStaffConsentChange(
   });
   if (input.purpose === "WHATSAPP" && input.granted) {
     await db.whatsAppConversation.updateMany({
-      where: { contactPhone: input.phone, optedOutAt: { not: null } },
+      where: { contactPhone: { in: phoneVariants(input.phone) }, optedOutAt: { not: null } },
       data: { optedOutAt: null },
     });
   }

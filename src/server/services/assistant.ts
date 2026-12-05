@@ -16,6 +16,7 @@ import {
 } from "@/lib/datetime";
 import { firstName, formatShortDateTime } from "@/lib/format";
 import { LEAD_STATUS_LABELS } from "@/lib/labels";
+import { phoneVariants, samePhone } from "@/lib/phone";
 import type { AgentContactProfile, AgentHistoryMessage } from "@/server/assistant/agent/prompt";
 import { failedTurnUsage, runAgentTurn, type AgentTurnResult } from "@/server/assistant/agent/run-turn";
 import type { AgentPorts, ReturnOption, ReturnResponse } from "@/server/assistant/agent/tools";
@@ -448,10 +449,11 @@ function withVerifiedContactLinks<
     lead: { id: string; phone: string; patientId: string | null } | null;
   },
 >(conversation: T): T {
-  const leadOk = !conversation.lead || conversation.lead.phone === conversation.contactPhone;
+  // Com ou sem o nono dígito do celular, é o mesmo número.
+  const leadOk = !conversation.lead || samePhone(conversation.lead.phone, conversation.contactPhone);
   const patientOk =
     !conversation.patient ||
-    conversation.patient.phone === conversation.contactPhone ||
+    samePhone(conversation.patient.phone, conversation.contactPhone) ||
     (leadOk && conversation.lead?.patientId === conversation.patient.id);
   if (leadOk && patientOk) return conversation;
   logger.warn("assistant.contact_link_mismatch", { conversationId: (conversation as { id?: string }).id, leadOk, patientOk });
@@ -504,9 +506,7 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
     }
   }
 
-  const activePatients = conversation.patientId
-    ? await db.patient.count({ where: { phone: conversation.contactPhone, isActive: true } })
-    : 0;
+  const ambiguous = await isSharedPhone(db, conversation);
   const contact: ContactContext = {
     kind: conversation.patient ? "patient" : conversation.lead ? "lead" : "unknown",
     firstName: conversation.patient
@@ -514,7 +514,7 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
       : conversation.lead
         ? firstName(conversation.lead.name)
         : null,
-    ambiguous: activePatients > 1,
+    ambiguous,
     remindersConsent: Boolean(conversation.patient?.whatsappOptIn ?? conversation.lead?.whatsappOptIn),
     optedOut: Boolean(conversation.optedOutAt),
   };
@@ -787,7 +787,16 @@ async function buildAgentInput(
     config.agent.historyMessages,
     deps.timeZone,
   );
-  const owner = conversation.patientId ? { patientId: conversation.patientId } : conversation.leadId ? { leadId: conversation.leadId } : null;
+  // Telefone de mais de um paciente: não dá para saber quem escreve, então nada
+  // da agenda, dos retornos ou do histórico de atendimento de ninguém entra no contexto.
+  const owner = contact.ambiguous
+    ? null
+    : conversation.patientId
+      ? { patientId: conversation.patientId }
+      : conversation.leadId
+        ? { leadId: conversation.leadId }
+        : null;
+  const patientId = contact.ambiguous ? null : conversation.patientId;
   const [upcoming, returns, lastVisit, bookingProcedure, passages, staff] = await Promise.all([
     owner
       ? db.appointment.findMany({
@@ -797,10 +806,10 @@ async function buildAgentInput(
           select: { id: true, startsAt: true, endsAt: true, professionalId: true, procedure: { select: { name: true } } },
         })
       : Promise.resolve([]),
-    loadPendingReturns(db, conversation.patientId, today),
-    conversation.patientId
+    loadPendingReturns(db, patientId, today),
+    patientId
       ? db.appointment.findFirst({
-          where: { patientId: conversation.patientId, status: "COMPLETED" },
+          where: { patientId, status: "COMPLETED" },
           orderBy: { startsAt: "desc" },
           select: { startsAt: true },
         })
@@ -821,7 +830,7 @@ async function buildAgentInput(
   const appointments: AppointmentOption[] = upcoming.map((appointment) => toAppointmentOption(appointment, deps.timeZone));
   const profile: AgentContactProfile & { ambiguous: boolean } = {
     kind: contact.kind,
-    firstName: contact.firstName,
+    firstName: contact.ambiguous ? null : contact.firstName,
     leadStage: !conversation.patient && conversation.lead ? LEAD_STATUS_LABELS[conversation.lead.status] : null,
     interest: conversation.lead?.interest ?? null,
     remindersConsent: contact.remindersConsent,
@@ -853,6 +862,16 @@ async function buildAgentInput(
     followUpHoursSilent: ctx.followUpHoursSilent,
     staffNames,
   };
+}
+
+/**
+ * Mais de um paciente ativo com este telefone (com ou sem o nono dígito):
+ * não dá para saber quem está escrevendo.
+ */
+async function isSharedPhone(db: DbClient, conversation: { patientId: string | null; contactPhone: string }): Promise<boolean> {
+  if (!conversation.patientId) return false;
+  const count = await db.patient.count({ where: { phone: { in: phoneVariants(conversation.contactPhone) }, isActive: true } });
+  return count > 1;
 }
 
 function toAppointmentOption(
@@ -926,7 +945,7 @@ async function executeFollowUp(db: DbClient, deps: AssistantDependencies, run: F
       : conversation.lead
         ? firstName(conversation.lead.name)
         : null,
-    ambiguous: false,
+    ambiguous: await isSharedPhone(db, conversation),
     remindersConsent: Boolean(conversation.patient?.whatsappOptIn ?? conversation.lead?.whatsappOptIn),
     optedOut: Boolean(conversation.optedOutAt),
   };

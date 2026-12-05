@@ -267,6 +267,27 @@ describe("descadastro e consentimento", () => {
     expect(await db.patient.findUniqueOrThrow({ where: { id: patient.id } })).toMatchObject({ whatsappOptIn: true, marketingOptIn: false });
     expect((await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversationId } })).optedOutAt).toBeNull();
   });
+
+  it("número sem o nono dígito é o mesmo contato: vincula ao paciente, PARAR vale para o cadastro e a conversa não se divide", async () => {
+    await createTeam(db);
+    const patient = await createTestPatient(db, { whatsappOptIn: true });
+    // Cadastro com o 9 (+55 11 9 7xxx-xxxx); o WhatsApp entrega o número sem ele.
+    const withoutNine = `${patient.phone.slice(0, 5)}${patient.phone.slice(6)}`;
+    const provider = new RecordingProvider();
+
+    const { conversationId } = await receiveNew(withoutNine, "PARAR");
+    await processAssistantQueue(db, dependencies(provider, null), { now: minutes(1) });
+
+    const conversation = await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversationId } });
+    expect(conversation).toMatchObject({ contactPhone: withoutNine, patientId: patient.id });
+    expect(conversation.optedOutAt).not.toBeNull();
+    expect(await db.patient.findUniqueOrThrow({ where: { id: patient.id } })).toMatchObject({ whatsappOptIn: false });
+
+    // Mensagem pelo número com o 9 continua na mesma conversa.
+    const again = await receiveNew(patient.phone, "VOLTAR", minutes(5));
+    expect(again.conversationId).toBe(conversationId);
+    expect(await db.whatsAppConversation.count()).toBe(1);
+  });
 });
 
 describe("captação, qualificação e agendamento", () => {

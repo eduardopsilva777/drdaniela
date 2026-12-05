@@ -131,7 +131,7 @@ describe("motor com Claude (SDK oficial)", () => {
   it("monta o contexto com histórico e opções numeradas", () => {
     const content = renderUserContent({ ...INPUT, expecting: "option", options: ["Ter, 03/11 às 10:00", "Qua, 04/11 às 09:00"] });
     expect(content).toContain("1. Ter, 03/11 às 10:00");
-    expect(content).toContain("Contato: Oi");
+    expect(content).toContain('<msg de="Contato">Oi</msg>');
     expect(content).toContain("a escolha de uma das opções listadas");
   });
 });

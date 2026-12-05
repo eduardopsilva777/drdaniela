@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import type { Prisma } from "@/generated/prisma/client";
 import type { ConversationMode, MessageOrigin } from "@/generated/prisma/enums";
+import { phoneVariants } from "@/lib/phone";
 import { recordAudit } from "@/server/audit";
 import { messageContext, openText, sealText, UNREADABLE_TEXT } from "@/server/crypto/content-cipher";
 import { getContentKeyring } from "@/server/crypto/content-key";
@@ -43,12 +44,19 @@ const E164 = /^\+[1-9]\d{7,14}$/;
 const MESSAGE_BACKOFF_MS = [30_000, 2 * 60_000, 10 * 60_000];
 export const MAX_MESSAGE_ATTEMPTS = 3;
 
-/** Vincula a conversa ao paciente e/ou lead com o mesmo telefone. */
+/**
+ * Vincula a conversa ao paciente e/ou lead com o mesmo telefone — inclusive com
+ * ou sem o nono dígito do celular (o número exato tem preferência).
+ */
 async function findContactLinks(db: DbExecutor, phone: string) {
-  const [patient, lead] = await Promise.all([
-    db.patient.findFirst({ where: { phone, isActive: true }, orderBy: { createdAt: "asc" }, select: { id: true } }),
-    db.lead.findUnique({ where: { phone }, select: { id: true, patientId: true } }),
+  const variants = phoneVariants(phone);
+  const exactFirst = <T extends { phone: string }>(rows: T[]) => rows.find((row) => row.phone === phone) ?? rows[0];
+  const [patients, leads] = await Promise.all([
+    db.patient.findMany({ where: { phone: { in: variants }, isActive: true }, orderBy: { createdAt: "asc" }, take: 5, select: { id: true, phone: true } }),
+    db.lead.findMany({ where: { phone: { in: variants } }, take: 2, select: { id: true, phone: true, patientId: true } }),
   ]);
+  const patient = exactFirst(patients);
+  const lead = exactFirst(leads);
   return { patientId: patient?.id ?? lead?.patientId ?? null, leadId: lead?.id ?? null };
 }
 
@@ -64,11 +72,21 @@ export async function upsertConversation(
 ) {
   if (!E164.test(phone)) throw new DomainError("Telefone do contato inválido.");
   const links = await findContactLinks(db, phone);
-  const conversation = await db.whatsAppConversation.upsert({
+  // Mesma pessoa com ou sem o nono dígito: continua a conversa que já existe
+  // (o WhatsApp entrega o número sem o 9 mesmo quando a clínica escreveu com ele).
+  const variants = phoneVariants(phone);
+  const existing =
+    variants.length > 1
+      ? await db.whatsAppConversation.findMany({ where: { contactPhone: { in: variants } }, orderBy: { createdAt: "asc" } })
+      : [];
+  const conversation =
+    existing.find((item) => item.contactPhone === phone) ??
+    existing[0] ??
+    (await db.whatsAppConversation.upsert({
     where: { contactPhone: phone },
     create: { contactPhone: phone, contactName: contactName ?? null, mode: options.mode ?? "ASSISTANT", ...links },
     update: {},
-  });
+  }));
   const updates: Prisma.WhatsAppConversationUncheckedUpdateInput = {};
   if (!conversation.patientId && links.patientId) updates.patientId = links.patientId;
   if (!conversation.leadId && links.leadId) updates.leadId = links.leadId;

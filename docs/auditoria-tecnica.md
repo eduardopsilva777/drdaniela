@@ -74,7 +74,10 @@ Auditoria própria da IA: 15 achados. Primeira entrega, a de maior risco: segura
 | IA5 | Média-alta | Agendamento confirmado não era à prova de repetição (turno refeito após queda). | **Corrigido:** agendar, remarcar e cancelar reconhecem a ação já feita e contam como concluída. |
 | IA13 | Baixa | Nova tentativa do turno repetia observação e oportunidade na linha do tempo do lead. | **Corrigido.** |
 | IA14 | Baixa | `register_lead` contava ao modelo que existe outro cadastro com o mesmo nome (consulta de "fulana é cliente?"). | **Corrigido:** checagem uma vez por conversa, só para a equipe. |
-| IA6, IA8–IA11, IA15 | Média | Identidade do contato (telefone compartilhado, 9º dígito), injeção de texto no histórico, mídia e botões, cache de prompt e política de cancelamento. | **Próximas etapas da fase da IA.** |
+| IA9 | Alta | Celular com e sem o 9º dígito virava duas pessoas: conversa separada, paciente sem vínculo e o "PARAR" não valia para o cadastro (risco LGPD). Lembretes e limite de mensagens também comparavam o número exato. | **Corrigido:** `phoneVariants` em vínculo, conversa, descadastro, lembretes, limite e duplicidade de cadastro. |
+| IA6 | Média | Mensagem do contato com quebra de linha podia imitar fala da equipe ou aviso do sistema no histórico. | **Corrigido:** cada mensagem vai em `<msg>` e os avisos do servidor em `<aviso_do_sistema>`; regra 7 atualizada. |
+| IA8 | Média | Telefone de mais de um paciente: o contexto ainda levava nome, agenda, retornos e último atendimento de uma delas; a IA podia listar agenda e confirmar presença. | **Corrigido:** nada pessoal no contexto e ferramentas de agenda/presença/retorno recusadas; vale também no acompanhamento. |
+| IA10, IA11, IA15 | Média | Mídia e botões, cache de prompt e política de cancelamento. | **Próximas etapas da fase da IA.** |
 
 # Auditoria técnica — preparação para produção (02/11/2026)
 

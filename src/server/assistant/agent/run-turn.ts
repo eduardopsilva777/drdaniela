@@ -16,6 +16,7 @@ import {
   AGENT_OUTPUT_SCHEMA,
   buildSystemPrompt,
   renderTurnContext,
+  systemNotice,
   type AgentContactProfile,
   type AgentHistoryMessage,
 } from "./prompt";
@@ -286,7 +287,7 @@ export async function runAgentTurn(input: AgentTurnInput, ports: AgentPorts, run
     ports,
     { state: input.state, knowledge: input.passages, appointments: input.appointments, returns: input.returns },
   );
-  if (input.contact.ambiguous) signals.push("Este telefone pertence a mais de um paciente: não trate de agendamentos; transfira para a equipe se pedirem.");
+  if (input.contact.ambiguous) signals.push("Este telefone pertence a mais de um paciente e não dá para saber quem está escrevendo: não chame a pessoa pelo nome e não trate de agendamentos, presença ou retornos; transfira para a equipe se pedirem.");
 
   const context = renderTurnContext({
     kind: input.kind,
@@ -455,7 +456,7 @@ async function converse(session: Session): Promise<FinalAnswer | GuardBlocked> {
         content: [
           ...results,
           ...(lastChance
-            ? [{ type: "text" as const, text: "(sistema) Esta é a última etapa: responda agora ao contato no formato final, sem usar ferramentas." }]
+            ? [{ type: "text" as const, text: systemNotice("Esta é a última etapa: responda agora ao contato no formato final, sem usar ferramentas.") }]
             : []),
         ],
       });
@@ -466,7 +467,7 @@ async function converse(session: Session): Promise<FinalAnswer | GuardBlocked> {
     if (!candidate) {
       if (corrections >= MAX_CORRECTIONS) throw new AssistantModelError("Resposta do modelo fora do formato esperado.", "invalid_output", false);
       corrections += 1;
-      messages.push({ role: "user", content: [{ type: "text", text: "(sistema) Responda no formato JSON pedido, com todos os campos." }] });
+      messages.push({ role: "user", content: [{ type: "text", text: systemNotice("Responda no formato JSON pedido, com todos os campos.") }] });
       continue;
     }
 
@@ -493,7 +494,7 @@ async function converse(session: Session): Promise<FinalAnswer | GuardBlocked> {
     corrections += 1;
     messages.push({
       role: "user",
-      content: [{ type: "text", text: `(verificação automática) A resposta não foi enviada: ${verdict.detail} Reescreva a resposta respeitando as regras.` }],
+      content: [{ type: "text", text: systemNotice(`Verificação automática: a resposta não foi enviada. ${verdict.detail} Reescreva a resposta respeitando as regras.`) }],
     });
   }
 }

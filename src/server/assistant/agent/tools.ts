@@ -94,6 +94,18 @@ const ACTION_TOOLS = new Set([
   "list_my_appointments",
 ]);
 
+/** Telefone de mais de um paciente: nada que dependa de saber quem escreve. */
+const SHARED_PHONE_BLOCKED = new Set<AgentToolName>([
+  "check_availability",
+  "list_my_appointments",
+  "propose_booking",
+  "propose_reschedule",
+  "propose_cancellation",
+  "confirm_pending_action",
+  "confirm_attendance",
+  "record_return_response",
+]);
+
 const MAX_TOOL_CALLS_PER_TURN = 12;
 const MAX_TASKS_PER_TURN = 2;
 
@@ -420,6 +432,9 @@ export class AgentToolbox {
       return fail("Limite de ferramentas deste turno atingido. Responda agora ao contato.");
     }
     if (this.done.optedOut && ACTION_TOOLS.has(name)) return fail("O contato foi descadastrado neste turno. Apenas responda.");
+    if (this.context.ambiguousContact && SHARED_PHONE_BLOCKED.has(name)) {
+      return fail("Este telefone pertence a mais de um paciente: agenda, presença e retornos são tratados pela equipe (use request_human).");
+    }
 
     const definition = TOOL_DEFINITIONS[name];
     const parsed = definition.input.safeParse(call.input);
@@ -530,9 +545,6 @@ export class AgentToolbox {
     period: "" | "morning" | "afternoon" | "evening";
     weekday: number;
   }): Promise<ToolOutcome> {
-    if (this.context.ambiguousContact) {
-      return fail("Este telefone pertence a mais de um paciente: a agenda precisa ser tratada pela equipe (use request_human).");
-    }
     let target: AppointmentOption | null = null;
     if (input.purpose === "reschedule") {
       target = this.appointmentByRef(input.appointment_ref);
@@ -657,7 +669,6 @@ export class AgentToolbox {
   }
 
   private async proposeBooking(slotRef: string, returnRef: string): Promise<ToolOutcome> {
-    if (this.context.ambiguousContact) return fail("Telefone compartilhado por mais de um paciente: use request_human.");
     if (!this.hasSubject()) return fail("Antes de agendar, cadastre o contato com register_lead (precisa do nome).");
     const slot = this.slotByRef(slotRef);
     if (!slot || slot.forAppointmentId !== null) {
@@ -680,7 +691,6 @@ export class AgentToolbox {
   }
 
   private async proposeReschedule(appointmentRef: string, slotRef: string): Promise<ToolOutcome> {
-    if (this.context.ambiguousContact) return fail("Telefone compartilhado por mais de um paciente: use request_human.");
     const appointment = this.appointmentByRef(appointmentRef);
     if (!appointment) return fail("Agendamento não encontrado entre os do contato (use list_my_appointments).");
     const slot = this.slotByRef(slotRef);
@@ -698,7 +708,6 @@ export class AgentToolbox {
   }
 
   private async proposeCancellation(appointmentRef: string): Promise<ToolOutcome> {
-    if (this.context.ambiguousContact) return fail("Telefone compartilhado por mais de um paciente: use request_human.");
     const appointment = this.appointmentByRef(appointmentRef);
     if (!appointment) return fail("Agendamento não encontrado entre os do contato (use list_my_appointments).");
     const pending = this.pendingFor("cancel", { appointment });

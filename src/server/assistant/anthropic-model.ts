@@ -142,7 +142,7 @@ export function renderUserContent(input: InterpretInput): string {
         .join("\n")
     : "(nenhuma entrada aprovada encontrada para esta pergunta)";
   const history = input.history.length
-    ? input.history.map((message) => `${message.from === "contact" ? "Contato" : "Clínica"}: ${sanitize(message.text)}`).join("\n")
+    ? input.history.map((message) => `<msg de="${message.from === "contact" ? "Contato" : "Clínica"}">${sanitize(message.text)}</msg>`).join("\n")
     : "(início da conversa)";
 
   return [

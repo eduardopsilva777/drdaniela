@@ -226,6 +226,35 @@ describe("IA conversacional ponta a ponta", () => {
     expect(toolResult.isError).toBe(true);
   });
 
+  it("telefone de duas pacientes (com e sem o nono dígito): nem nome, nem agenda, nem último atendimento vão ao contexto", async () => {
+    const { team, evaluation } = await setupClinic();
+    const mother = await createTestPatient(db, { fullName: "Helena Demo" });
+    // Mesma linha cadastrada sem o 9 na ficha da filha.
+    await createTestPatient(db, { fullName: "Clara Demo", phone: `${mother.phone.slice(0, 5)}${mother.phone.slice(6)}` });
+    await db.appointment.create({
+      data: {
+        patientId: mother.id,
+        professionalId: team.professional.id,
+        procedureId: evaluation.id,
+        startsAt: new Date("2026-11-05T13:00:00Z"),
+        endsAt: new Date("2026-11-05T14:00:00Z"),
+      },
+    });
+
+    const provider = new RecordingProvider();
+    const model = new ScriptedAgentModel([finalReply("Oi! Vou pedir para a equipe confirmar isso com você, tudo bem?")]);
+    await receive(mother.phone, "oi, que horas é meu horário?", at(0));
+    await processAssistantQueue(db, dependencies(provider, model), { now: at(1) });
+
+    const context = contextOf(model, 0);
+    expect(context).toContain("Nome: não informado");
+    expect(context).toContain("Agendamentos futuros: nenhum");
+    expect(context).not.toContain("Helena");
+    expect(context).not.toContain("Clara");
+    expect(context).not.toContain("05/11");
+    expect(context).toContain("não dá para saber quem está escrevendo");
+  });
+
   it("notas da conversa ficam cifradas no banco e voltam no próximo turno", async () => {
     await setupClinic();
     const provider = new RecordingProvider();
