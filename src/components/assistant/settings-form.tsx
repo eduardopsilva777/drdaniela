@@ -44,6 +44,7 @@ const MESSAGE_FIELDS: Array<{ key: keyof AssistantMessages; label: string; hint?
   { key: "rescheduled", label: "Remarcação confirmada" },
   { key: "appointmentCancelled", label: "Cancelamento confirmado" },
   { key: "closing", label: "Agradecimento e despedida" },
+  { key: "mediaReceived", label: "Áudio, foto ou arquivo recebido", hint: "{tipo} vira “seu áudio”, “sua foto”… A equipe recebe uma tarefa." },
 ];
 
 const WEEKDAYS = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];

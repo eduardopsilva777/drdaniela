@@ -291,6 +291,7 @@ const ASSISTANT_ENGINE_LABELS: Record<string, string> = {
   keywords: "Palavra-chave",
   safety: "Regra de segurança",
   limits: "Limite de respostas",
+  media: "Aviso de mídia (áudio, foto ou arquivo)",
 };
 
 export function assistantEngineLabel(engine: string | null | undefined): string {

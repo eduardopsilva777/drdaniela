@@ -58,13 +58,46 @@ export function verifySubscription(
   return { ok: true, challenge };
 }
 
+const mediaCaptionSchema = z.object({ caption: z.string().max(1024).optional() }).optional();
+
 const inboundMessageSchema = z.object({
   id: z.string().min(1).max(128),
   from: z.string().regex(/^\d{8,15}$/),
   timestamp: z.string().regex(/^\d+$/),
   type: z.string(),
   text: z.object({ body: z.string().max(4096) }).optional(),
+  // Toque em botão de um modelo (ex.: lembrete com "Confirmar presença").
+  button: z.object({ text: z.string().max(1024).optional() }).optional(),
+  // Resposta a botões ou listas interativas.
+  interactive: z
+    .object({
+      button_reply: z.object({ title: z.string().max(256) }).optional(),
+      list_reply: z.object({ title: z.string().max(256) }).optional(),
+    })
+    .optional(),
+  // Mídias: só a legenda interessa (o conteúdo não é baixado).
+  image: mediaCaptionSchema,
+  video: mediaCaptionSchema,
+  document: mediaCaptionSchema,
 });
+
+/** Texto que o contato escreveu ou escolheu (legenda, no caso de mídia). */
+function inboundBody(message: z.output<typeof inboundMessageSchema>): string | null {
+  switch (message.type) {
+    case "text":
+      return message.text?.body ?? null;
+    case "button":
+      return message.button?.text ?? null;
+    case "interactive":
+      return message.interactive?.button_reply?.title ?? message.interactive?.list_reply?.title ?? null;
+    case "image":
+    case "video":
+    case "document":
+      return message[message.type]?.caption ?? null;
+    default:
+      return null;
+  }
+}
 
 const statusSchema = z.object({
   id: z.string().min(1).max(128),
@@ -176,7 +209,7 @@ export function extractWebhookEvents(
           contactName: names.get(message.from) ?? null,
           receivedAt: new Date(Number(message.timestamp) * 1000),
           type: message.type,
-          body: message.type === "text" ? (message.text?.body ?? null) : null,
+          body: inboundBody(message),
         });
       }
       for (const status of change.value.statuses ?? []) {

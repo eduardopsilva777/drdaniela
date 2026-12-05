@@ -61,6 +61,7 @@ export const assistantMessagesSchema = z.object({
   rescheduled: message(400),
   appointmentCancelled: message(400),
   closing: message(200),
+  mediaReceived: message(400),
 });
 
 export type AssistantMessages = z.output<typeof assistantMessagesSchema>;
@@ -211,6 +212,8 @@ export const DEFAULT_ASSISTANT_MESSAGES: AssistantMessages = {
   appointmentCancelled:
     "Seu agendamento de {data} às {hora} foi cancelado. Se quiser marcar outro horário, é só me chamar.",
   closing: "Por nada! Se precisar de algo, é só chamar.",
+  mediaReceived:
+    "Recebi {tipo}, mas por aqui eu consigo ler só mensagens de texto. Pode me escrever o que você precisa? Também avisei a equipe para dar uma olhada.",
 };
 
 export const DEFAULT_ASSISTANT_PERSONA: AssistantPersona = {

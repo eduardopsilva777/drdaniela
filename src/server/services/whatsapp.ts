@@ -13,6 +13,7 @@ import type { DbClient, DbExecutor } from "@/server/db/prisma";
 import { DomainError, NotFoundError } from "@/server/errors";
 import { logger } from "@/server/logger";
 import { maskSensitiveText } from "@/server/logging/redact";
+import { inboundMediaType, mediaBody, TEXT_MESSAGE_TYPES } from "@/server/whatsapp/media";
 import { WhatsAppSendError, type WhatsAppProvider } from "@/server/whatsapp/types";
 import {
   extractWebhookEvents,
@@ -470,14 +471,16 @@ export async function recordInboundMessage(
 ) {
   const phone = `+${event.from}`;
   const conversation = await upsertConversation(db, phone, event.contactName);
-  const text = event.body ?? (event.type === "text" ? "" : `[${event.type}] conteúdo não exibido`);
+  const isText = TEXT_MESSAGE_TYPES.has(event.type);
+  const media = isText ? null : inboundMediaType(event.type);
+  const text = isText ? (event.body ?? "") : media ? mediaBody(media, event.body) : `[${event.type}] conteúdo não exibido`;
   const created = await db.whatsAppMessage.createMany({
     data: [
       {
         conversationId: conversation.id,
         direction: "INBOUND",
         origin: "CONTACT",
-        type: event.type === "text" ? "TEXT" : "OTHER",
+        type: isText ? "TEXT" : (media ?? "OTHER"),
         body: sealText(text, messageContext(conversation.id), keyring),
         provider,
         providerMessageId: event.providerMessageId,
@@ -508,9 +511,11 @@ export async function recordInboundMessage(
   // e a conversa segue com o assistente ou a equipe, conforme a intenção.
   if (conversation.patientId) await pauseFollowUpsOnReply(db, conversation.patientId, event.receivedAt);
 
-  // Toda mensagem de texto gera uma execução do assistente (uma só: chave única),
-  // inclusive com a equipe atendendo — descadastro (PARAR) vale sempre.
-  if (event.type === "text") {
+  // Toda mensagem de texto (ou botão) gera uma execução do assistente (uma só:
+  // chave única), inclusive com a equipe atendendo — descadastro (PARAR) vale
+  // sempre. Áudio, foto, vídeo e documento também: o contato recebe um aviso e a
+  // equipe, uma tarefa. Figurinhas e reações ficam só registradas.
+  if (isText || media) {
     await db.assistantRun.createMany({
       data: [{ conversationId: conversation.id, inboundMessageId: message.id }],
       skipDuplicates: true,

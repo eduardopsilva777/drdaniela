@@ -573,3 +573,75 @@ describe("permissões e conta de sistema", () => {
     expect(notes.map((note) => note.content).sort()).toEqual(["anotação da equipe", ERASED_NOTE].sort());
   });
 });
+
+describe("áudio, foto e botões", () => {
+  async function receiveKind(phone: string, type: string, body: string | null, at: Date = NOW) {
+    sequence += 1;
+    return recordInboundMessage(
+      db,
+      { kind: "message", providerMessageId: `wamid.kind.${sequence}`, from: phone.slice(1), contactName: "Contato Teste", receivedAt: at, type, body },
+      "cloud_api",
+    );
+  }
+
+  it("áudio sem texto: aviso pedindo texto e tarefa para a equipe; foto de paciente vira tarefa urgente", async () => {
+    await createTeam(db);
+    const provider = new RecordingProvider();
+    const { conversationId } = await receiveKind(uniquePhone(), "audio", null);
+    await processAssistantQueue(db, dependencies(provider), { now: minutes(1) });
+
+    const [reply] = await replies(conversationId);
+    expect(reply!.text).toContain("Recebi seu áudio");
+    const stored = await db.whatsAppMessage.findFirstOrThrow({ where: { conversationId, direction: "INBOUND" } });
+    expect(stored.type).toBe("AUDIO");
+    expect(openText(stored.body, messageContext(conversationId), keyring)).toBe("[Áudio]");
+    const task = await db.staffTask.findFirstOrThrow({ where: { conversationId } });
+    expect(task).toMatchObject({ kind: "HANDOFF", urgent: false });
+    expect(task.title).toContain("áudio");
+    const run = await db.assistantRun.findFirstOrThrow({ where: { conversationId } });
+    expect(run).toMatchObject({ outcome: "ASKED", engine: "media" });
+    expect(run.flags).toContain("media:audio");
+    // O assistente continua atendendo: a pessoa pode escrever em seguida.
+    expect((await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversationId } })).mode).toBe("ASSISTANT");
+
+    const patient = await createTestPatient(db);
+    const photo = await receiveKind(patient.phone, "image", null, minutes(2));
+    await processAssistantQueue(db, dependencies(provider), { now: minutes(3) });
+    expect(await db.staffTask.findFirstOrThrow({ where: { conversationId: photo.conversationId } })).toMatchObject({ urgent: true });
+    expect((await replies(photo.conversationId))[0]!.text).toContain("Recebi sua foto");
+  });
+
+  it("foto com legenda: a legenda é lida (aqui, urgência de saúde) e a equipe é avisada", async () => {
+    await createTeam(db);
+    const provider = new RecordingProvider();
+    const patient = await createTestPatient(db);
+    const { conversationId } = await receiveKind(patient.phone, "image", "está sangrando muito desde ontem");
+    await processAssistantQueue(db, dependencies(provider), { now: minutes(1) });
+
+    const [reply] = await replies(conversationId);
+    expect(reply!.text).toBe(DEFAULT_ASSISTANT_CONFIG.messages.urgentHealth);
+    const run = await db.assistantRun.findFirstOrThrow({ where: { conversationId } });
+    expect(run.flags).toEqual(expect.arrayContaining(["media:image", "urgent_health"]));
+    expect(await db.staffTask.count({ where: { conversationId, urgent: true } })).toBeGreaterThanOrEqual(1);
+  });
+
+  it("toque em botão do modelo é texto: PARAR pelo botão descadastra", async () => {
+    await createTeam(db);
+    const provider = new RecordingProvider();
+    const { conversationId } = await receiveKind(uniquePhone(), "button", "PARAR");
+    await processAssistantQueue(db, dependencies(provider, null), { now: minutes(1) });
+
+    expect((await db.whatsAppMessage.findFirstOrThrow({ where: { conversationId, direction: "INBOUND" } })).type).toBe("TEXT");
+    expect((await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversationId } })).optedOutAt).not.toBeNull();
+  });
+
+  it("figurinha ou reação: só registra, sem resposta nem tarefa", async () => {
+    await createTeam(db);
+    const provider = new RecordingProvider();
+    const { conversationId } = await receiveKind(uniquePhone(), "sticker", null);
+    await processAssistantQueue(db, dependencies(provider), { now: minutes(1) });
+    expect(await replies(conversationId)).toEqual([]);
+    expect(await db.staffTask.count({ where: { conversationId } })).toBe(0);
+    expect(await db.assistantRun.count({ where: { conversationId } })).toBe(0);
+  });
+});

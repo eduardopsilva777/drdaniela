@@ -2,7 +2,7 @@ import "server-only";
 
 import { Prisma } from "@/generated/prisma/client";
 import type { AppointmentStatus } from "@/generated/prisma/enums";
-import { QUALIFICATION_FIELD_LABELS, type AssistantConfig } from "@/lib/assistant-config";
+import { fillTemplate, QUALIFICATION_FIELD_LABELS, type AssistantConfig } from "@/lib/assistant-config";
 import {
   addDaysToKey,
   dateKeyOf,
@@ -36,6 +36,7 @@ import type { DbClient } from "@/server/db/prisma";
 import { DomainError } from "@/server/errors";
 import { logger } from "@/server/logger";
 import { maskSensitiveText } from "@/server/logging/redact";
+import { isInboundMedia, MEDIA_LABELS, mediaCaption, mediaMention, type InboundMedia } from "@/server/whatsapp/media";
 import type { WhatsAppProvider } from "@/server/whatsapp/types";
 
 import { changeAppointmentStatus, createAppointment, rescheduleAppointment } from "./appointments";
@@ -413,7 +414,7 @@ async function loadConversationText(db: DbClient, conversationId: string, run: L
     where: { conversationId, body: { not: null } },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 20,
-    select: { id: true, direction: true, body: true, createdAt: true },
+    select: { id: true, direction: true, type: true, body: true, createdAt: true },
   });
   const chronological = recent.reverse().map((message) => ({
     ...message,
@@ -423,8 +424,15 @@ async function loadConversationText(db: DbClient, conversationId: string, run: L
     triggerId: run.inboundMessageId,
     handled: await handledUpTo(db, conversationId, run.id, run.inboundMessageId),
   });
+  // Áudio, foto, vídeo ou documento: só a legenda entra no texto a responder.
+  const media = unanswered.flatMap((message) => (message.direction === "INBOUND" && isInboundMedia(message.type) ? [message.type] : []));
   return {
-    text: unanswered.map((message) => message.text).join("\n").trim(),
+    media,
+    text: unanswered
+      .map((message) => (isInboundMedia(message.type) ? mediaCaption(message.type, message.text) : message.text))
+      .filter(Boolean)
+      .join("\n")
+      .trim(),
     history: history.slice(-HISTORY_LIMIT).map(
       (message): HistoryMessage => ({
         from: message.direction === "INBOUND" ? "contact" : "clinic",
@@ -482,8 +490,8 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
     },
   }).then(withVerifiedContactLinks);
   const config = await getAssistantConfig(db);
-  const { text, history } = await loadConversationText(db, run.conversationId, run, deps.keyring);
-  if (!text) {
+  const { text, history, media } = await loadConversationText(db, run.conversationId, run, deps.keyring);
+  if (!text && media.length === 0) {
     await finishRun(db, run.id, now, run.inboundAt, { status: "COMPLETED", outcome: "SILENT", flags: ["no_text"] });
     summary.completed += 1;
     return;
@@ -540,6 +548,30 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
     return;
   }
 
+  // Áudio, foto, vídeo ou documento: o assistente não abre o conteúdo. A equipe
+  // ganha uma tarefa (urgente para foto ou vídeo de paciente: pode ser reação a
+  // um procedimento) e, sem texto junto, o contato recebe um aviso pedindo texto.
+  if (media.length > 0) {
+    flags.push(...new Set(media.map((type) => `media:${type.toLowerCase()}`)));
+    if (mode === "ASSISTANT") await notifyTeamAboutMedia(db, conversation.id, contact, media);
+    if (!text) {
+      const replyMessageId =
+        mode === "ASSISTANT"
+          ? await sendReply(db, deps, run, now, fillTemplate(config.messages.mediaReceived, { tipo: mediaMention(media) }), "ASSISTANT", flags)
+          : null;
+      summary.replied += replyMessageId ? 1 : 0;
+      await finishRun(db, run.id, now, run.inboundAt, {
+        status: "COMPLETED",
+        outcome: replyMessageId ? "ASKED" : "SILENT",
+        flags,
+        engine: "media",
+        replyMessageId,
+      });
+      summary.completed += 1;
+      return;
+    }
+  }
+
   const today = todayKey(deps.timeZone, now);
 
   // IA generativa, salvo quando o limite mensal de gasto foi atingido: aí segue o motor por regras.
@@ -559,7 +591,7 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
     let result: TurnResult & Partial<Pick<AgentTurnResult, "memory" | "usage" | "modelCalls" | "modelLatencyMs" | "toolCalls" | "engine">>;
     if (agent) {
       result = await runAgentTurn(
-        await buildAgentInput(db, deps, { kind: "reply", conversation, config, contact, now, today, run, mode }),
+        await buildAgentInput(db, deps, { kind: "reply", conversation, config, contact, now, today, run, mode, media }),
         ports,
         agent,
       );
@@ -777,6 +809,8 @@ async function buildAgentInput(
     mode: "ASSISTANT" | "HUMAN";
     ports?: AgentPorts;
     followUpHoursSilent?: number;
+    /** Mídias recebidas junto com o texto (o modelo não vê o conteúdo). */
+    media?: InboundMedia[];
   },
 ): Promise<Parameters<typeof runAgentTurn>[0]> {
   const { conversation, config, contact, now, today } = ctx;
@@ -862,7 +896,29 @@ async function buildAgentInput(
     bookingProcedure: bookingProcedure?.name ?? null,
     followUpHoursSilent: ctx.followUpHoursSilent,
     staffNames,
+    contactMedia: ctx.media?.map((type) => MEDIA_LABELS[type].toLowerCase()) ?? [],
   };
+}
+
+/** Tarefa para a equipe ver a mídia (uma por conversa enquanto aberta; urgência eleva a prioridade). */
+async function notifyTeamAboutMedia(db: DbClient, conversationId: string, contact: ContactContext, media: InboundMedia[]) {
+  const visual = media.some((type) => type === "IMAGE" || type === "VIDEO");
+  const urgent = visual && contact.kind === "patient";
+  const kinds = [...new Set(media.map((type) => MEDIA_LABELS[type].toLowerCase()))].join(", ");
+  const who = contact.ambiguous ? "contato" : (contact.firstName ?? "contato");
+  await openTask(db, {
+    kind: "HANDOFF",
+    title: `${urgent ? "URGENTE — " : ""}Ver ${kinds} de ${who} no WhatsApp`,
+    details: [
+      `O contato enviou ${kinds}. O assistente não abre esse conteúdo e pediu para a pessoa escrever.`,
+      urgent ? "É paciente da clínica: a imagem pode ser de uma reação a um procedimento." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    urgent,
+    conversationId,
+    dedupeKey: `media:${conversationId}`,
+  });
 }
 
 /**

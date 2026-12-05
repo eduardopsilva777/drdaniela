@@ -79,7 +79,7 @@ Auditoria própria da IA: 15 achados. Primeira entrega, a de maior risco: segura
 | IA8 | Média | Telefone de mais de um paciente: o contexto ainda levava nome, agenda, retornos e último atendimento de uma delas; a IA podia listar agenda e confirmar presença. | **Corrigido:** nada pessoal no contexto e ferramentas de agenda/presença/retorno recusadas; vale também no acompanhamento. |
 | IA11 | Média (custo) | Cada chamada do mesmo turno (2 a 5) pagava de novo o contexto inteiro do contato (base, histórico, notas). | **Corrigido:** cache automático da conversa, além do cache fixo das instruções. |
 | IA15 | Baixa | Dava para cancelar ou remarcar pela IA minutos antes do horário; confirmar um agendamento não conferia se a clínica tinha desligado o agendamento. | **Corrigido:** antecedência configurável (padrão 24 h, 0 desliga) — em cima da hora a equipe assume; trava repetida no servidor na confirmação. |
-| IA10 | Média | Áudio, foto e toque em botão não geram resposta nem tarefa. | **Próxima etapa da fase da IA.** |
+| IA10 | Média | Áudio, foto e toque em botão não geravam resposta nem tarefa (o PARAR pelo botão do lembrete era ignorado). | **Corrigido:** botões e listas viram texto; áudio, foto, vídeo e documento recebem aviso pedindo texto (mensagem configurável) e viram tarefa — urgente para foto/vídeo de paciente; a legenda é lida. O conteúdo da mídia continua sem download (próximo passo, se a clínica quiser ver no Clinni). |
 
 # Auditoria técnica — preparação para produção (02/11/2026)
 

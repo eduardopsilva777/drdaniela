@@ -64,6 +64,8 @@ export interface AgentTurnInput {
   followUpHoursSilent?: number;
   /** Nomes da equipe ativa: a resposta não pode se apresentar como nenhum deles. */
   staffNames?: string[];
+  /** Mídias que o contato mandou junto (ex.: "foto", "áudio"); o conteúdo não chega ao modelo. */
+  contactMedia?: string[];
 }
 
 export interface AgentTurnResult extends TurnResult {
@@ -288,6 +290,11 @@ export async function runAgentTurn(input: AgentTurnInput, ports: AgentPorts, run
     ports,
     { state: input.state, knowledge: input.passages, appointments: input.appointments, returns: input.returns },
   );
+  if (input.contactMedia?.length) {
+    signals.push(
+      `O contato também enviou ${[...new Set(input.contactMedia)].join(", ")}. Você não vê nem ouve esse conteúdo e a equipe já foi avisada: se fizer sentido, diga isso com naturalidade e peça para a pessoa escrever. Nunca suponha o que há nele.`,
+    );
+  }
   if (input.contact.ambiguous) signals.push("Este telefone pertence a mais de um paciente e não dá para saber quem está escrevendo: não chame a pessoa pelo nome e não trate de agendamentos, presença ou retornos; transfira para a equipe se pedirem.");
 
   const context = renderTurnContext({
