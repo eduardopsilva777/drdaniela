@@ -42,7 +42,7 @@ const OBVIOUS_PASSWORDS = new Set([
   "password1234",
   "qwertyuiop12",
   "clinica12345",
-  "daniela123456",
+  "clinni123456",
 ]);
 
 export const newPasswordSchema = z

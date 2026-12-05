@@ -60,6 +60,8 @@ export interface AgentTurnInput {
   returns: ReturnOption[];
   bookingProcedure: string | null;
   followUpHoursSilent?: number;
+  /** Nomes da equipe ativa: a resposta não pode se apresentar como nenhum deles. */
+  staffNames?: string[];
 }
 
 export interface AgentTurnResult extends TurnResult {
@@ -473,6 +475,7 @@ async function converse(session: Session): Promise<FinalAnswer | GuardBlocked> {
         cancelled: Boolean(toolbox.done.cancelled),
       },
       maxChars: config.agent.maxReplyChars,
+      staffNames: input.staffNames,
       previousReplies: input.history
         .filter((message) => message.from === "assistant")
         .slice(-3)

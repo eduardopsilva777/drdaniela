@@ -633,7 +633,7 @@ export async function NotesTab({ context }: { context: TabContext }) {
 
   const meta = await getRequestMeta();
   const { includeClinical, notes } = await readPatientNotes(
-    getDb(),
+    (await getDb()),
     { id: user.id, name: user.name, role: user.role, ...meta },
     patient.id,
     getNoteKeyring(),

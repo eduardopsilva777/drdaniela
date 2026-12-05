@@ -15,7 +15,7 @@ const URGENT = /\b(urgente|urgencia|emergencia|falta de ar|nao consigo respirar|
 /** Pergunta de saúde/conduta (usado também como sinal para a IA generativa). */
 export const CLINICAL = /\b(dor|doi|doendo|alergi\w*|inchad\w*|inchaco|roxo|roxa|hematoma|vermelh\w*|coceira|remedio|medicamento|antibiotico|anticoncepcional|gravida|gestante|gravidez|amamentando|amamentacao|lactante|efeito colateral|efeitos colaterais|reacao|reacoes|cicatriz\w*|herpes|diabet\w*|pressao alta|hipertens\w*|anticoagulante|posso tomar|posso beber|posso fazer (mesmo|estando|tomando|gravida|com)|contraindica\w*|diagnostico|receita|indicad[oa] para mim|qual (tratamento|procedimento) (e|seria) (melhor|ideal|indicado) para (mim|o meu|a minha))\b/;
 
-const HUMAN = /\b(atendente|humano|humana|falar com (uma |um |a |o )?(pessoa|alguem|atendente|recepcao|recepcionista|secretaria|equipe|doutora|dra|daniela)|pessoa de verdade|recepcao|recepcionista|secretaria)\b/;
+const HUMAN = /\b(atendente|humano|humana|falar com (uma |um |a |o )?(pessoa|alguem|atendente|recepcao|recepcionista|secretaria|equipe|doutora|doutor|dra|dr)|pessoa de verdade|recepcao|recepcionista|secretaria)\b/;
 
 const INTENT_PATTERNS: Array<[Intent, RegExp]> = [
   ["reschedule", /\b(remarcar|reagendar|mudar (o |meu |a minha )?(horario|agendamento|consulta|data)|trocar (o |meu |a )?(horario|data|dia)|adiar|antecipar)\b/],

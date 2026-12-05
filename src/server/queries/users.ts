@@ -6,7 +6,7 @@ import { getDb } from "@/server/db";
 /** Contas da equipe (somente administração). Nunca devolve hashes de senha. */
 export async function listStaff() {
   await requirePermission("users:manage");
-  return getDb().user.findMany({
+  return (await getDb()).user.findMany({
     // A conta de sistema do assistente virtual não é uma pessoa da equipe.
     where: { role: { not: "ASSISTANT" } },
     orderBy: [{ isActive: "desc" }, { name: "asc" }],

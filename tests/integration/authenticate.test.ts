@@ -23,9 +23,9 @@ afterAll(() => db.$disconnect());
 
 describe("login com e-mail e senha", () => {
   it("cria sessão válida, registra a tentativa, o último acesso e a auditoria", async () => {
-    const user = await createTestUser(db, { email: "daniela@clinica.test", role: "ADMIN" });
+    const user = await createTestUser(db, { email: "paula@clinica.test", role: "ADMIN" });
 
-    const result = await attempt("  Daniela@Clinica.TEST ", TEST_PASSWORD, t0);
+    const result = await attempt("  Paula@Clinica.TEST ", TEST_PASSWORD, t0);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 

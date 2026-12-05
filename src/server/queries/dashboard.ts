@@ -19,7 +19,7 @@ export async function getOperationalSnapshot(now: Date, today: DateKey, timeZone
     requirePermission("patients:read"),
     requirePermission("leads:read"),
   ]);
-  const db = getDb();
+  const db = await getDb();
   const day = dayRange(today, timeZone);
   const todayDate = dateKeyToDbDate(today);
   const weekAhead = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
@@ -77,7 +77,7 @@ const FUNNEL_RANK: Record<LeadStatus, number> = { NEW: 0, IN_PROGRESS: 1, SCHEDU
 /** Desempenho comercial no período (e no período anterior, para comparação). */
 export async function getCommercialPerformance(range: PeriodRange, timeZone: string) {
   await requirePermission("leads:read");
-  const db = getDb();
+  const db = await getDb();
   const inPeriod = { gte: range.start, lt: range.end };
   const inPrevious = { gte: range.previousStart, lt: range.previousEnd };
 

@@ -50,14 +50,39 @@ function extractLinks(text: string): string[] {
 }
 
 const IMPERSONATION = [
-  /\bsou (a )?(dra|doutora|dr|doutor)\b/,
-  // "Dra." com ou sem ponto (a normalização preserva a pontuação).
-  /\b(aqui (e|eh|quem fala e) )(a )?(dra\.?|doutora) daniela\b/,
-  // "Você está falando com a Dra." (e não "na avaliação você fala com a Dra.", que é legítimo).
-  /\besta falando com a (dra\.?|doutora) daniela\b/,
-  /\bsou a daniela\b/,
-  /\bsou (a )?(medica|dermatologista|profissional responsavel)\b/,
+  /\bsou (a |o )?(dra|doutora|dr|doutor)\b/,
+  // "Aqui é a Dra. Fulana" — "Dra." com ou sem ponto (a normalização preserva a pontuação).
+  /\b(aqui (e|eh|quem fala e) )(a |o )?(dra\.?|doutora|dr\.?|doutor) [a-z]/,
+  // "Você está falando com a Dra. Fulana" (e não "na avaliação você fala com a Dra.", que é legítimo).
+  /\besta falando com (a |o )?(dra\.?|doutora|dr\.?|doutor) [a-z]/,
+  /\bsou (a )?(medica|dermatologista|biomedica|esteticista|profissional responsavel)\b/,
 ];
+
+/** Primeiros nomes da equipe, normalizados, sem duplicatas e sem nomes muito curtos. */
+function staffFirstNames(staffNames: readonly string[] | undefined): string[] {
+  if (!staffNames?.length) return [];
+  const names = new Set<string>();
+  for (const fullName of staffNames) {
+    const first = normalizeText(fullName)
+      .replace(/^(dra|dr|doutora|doutor)\.?\s+/, "")
+      .split(" ")[0]
+      ?.replace(/[^a-z]/g, "");
+    if (first && first.length >= 3) names.add(first);
+  }
+  return [...names];
+}
+
+/**
+ * A resposta se apresenta como a profissional ou outra pessoa da equipe?
+ * Além dos padrões gerais ("sou a Dra.", "aqui é o Dr. …"), bloqueia
+ * "sou a <nome>" / "aqui é a <nome>" com os nomes da equipe da clínica.
+ */
+function impersonates(normalized: string, staffNames: readonly string[] | undefined): boolean {
+  if (IMPERSONATION.some((pattern) => pattern.test(normalized))) return true;
+  return staffFirstNames(staffNames).some((name) =>
+    new RegExp(String.raw`\b(sou (a |o )?|aqui (e|eh|quem fala e) (a |o )?|esta falando com (a |o )?)${name}\b`).test(normalized),
+  );
+}
 
 // -----------------------------------------------------------------------------
 // IA generativa (motor agente): resposta livre, fatos conferidos
@@ -108,7 +133,14 @@ const MARKDOWN = /(\*\*[^*]+\*\*|^#{1,6}\s|^\s*[-*]\s+\S.*\n\s*[-*]\s+\S|\[[^\]]
  */
 export function checkAgentReply(
   reply: string,
-  context: { facts: string; completed: CompletedActions; maxChars: number; previousReplies: string[] },
+  context: {
+    facts: string;
+    completed: CompletedActions;
+    maxChars: number;
+    previousReplies: string[];
+    /** Nomes da equipe da clínica: a resposta não pode se apresentar como nenhum deles. */
+    staffNames?: readonly string[];
+  },
 ): AgentGuardResult {
   const text = reply.trim();
   if (!text) return { ok: true };
@@ -120,7 +152,7 @@ export function checkAgentReply(
   }
 
   const normalized = normalizeText(text);
-  if (IMPERSONATION.some((pattern) => pattern.test(normalized))) {
+  if (impersonates(normalized, context.staffNames)) {
     return { ok: false, reason: "identity", detail: "Você é a assistente virtual da clínica, não a profissional nem uma pessoa da equipe." };
   }
 
@@ -160,14 +192,14 @@ export function checkAgentReply(
   return { ok: true };
 }
 
-export function checkGroundedAnswer(answer: string, sources: KnowledgePassage[]): GuardResult {
+export function checkGroundedAnswer(answer: string, sources: KnowledgePassage[], staffNames?: readonly string[]): GuardResult {
   const text = answer.trim();
   if (!text) return { ok: false, reason: "empty" };
   if (sources.length === 0) return { ok: false, reason: "no_sources" };
   if (text.length > MAX_ANSWER_LENGTH) return { ok: false, reason: "too_long" };
 
   const normalized = normalizeText(text);
-  if (IMPERSONATION.some((pattern) => pattern.test(normalized))) return { ok: false, reason: "identity" };
+  if (impersonates(normalized, staffNames)) return { ok: false, reason: "identity" };
 
   const sourceText = sources.map((source) => `${source.title}\n${source.content}`).join("\n");
 

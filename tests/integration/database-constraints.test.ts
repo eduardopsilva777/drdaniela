@@ -60,12 +60,12 @@ describe("agenda sem conflitos de horário", () => {
   });
 
   it("permite horários encostados, outro profissional e horários de agendamentos cancelados", async () => {
-    const daniela = await createTestUser(db, { role: "PROFESSIONAL" });
+    const paula = await createTestUser(db, { role: "PROFESSIONAL" });
     const outra = await createTestUser(db, { role: "PROFESSIONAL" });
     const patient = await createPatient();
 
     const cancelled = await db.appointment.create({
-      data: { professionalId: daniela.id, patientId: patient.id, ...slot("09:00", "10:00") },
+      data: { professionalId: paula.id, patientId: patient.id, ...slot("09:00", "10:00") },
     });
     await db.appointment.update({
       where: { id: cancelled.id },
@@ -73,10 +73,10 @@ describe("agenda sem conflitos de horário", () => {
     });
 
     await db.appointment.create({
-      data: { professionalId: daniela.id, patientId: patient.id, ...slot("09:00", "10:00") },
+      data: { professionalId: paula.id, patientId: patient.id, ...slot("09:00", "10:00") },
     });
     await db.appointment.create({
-      data: { professionalId: daniela.id, patientId: patient.id, ...slot("10:00", "11:00") },
+      data: { professionalId: paula.id, patientId: patient.id, ...slot("10:00", "11:00") },
     });
     await db.appointment.create({
       data: { professionalId: outra.id, patientId: patient.id, ...slot("09:00", "10:00") },

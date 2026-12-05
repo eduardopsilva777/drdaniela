@@ -6,7 +6,8 @@ import { ClinicMark, ClinniLogo } from "@/components/brand/clinni-logo";
 import { Skeleton } from "@/components/ui/skeleton";
 import { sanitizeNextPath } from "@/lib/auth/redirect";
 import { getCurrentSession } from "@/server/auth/dal";
-import { getPublicClinicName } from "@/server/queries/clinic";
+import { getServerEnv } from "@/server/env";
+import { getPublicClinicName, isClinicAddressMissing } from "@/server/queries/clinic";
 
 import { LoginForm } from "./login-form";
 
@@ -34,6 +35,8 @@ export default function LoginPage(props: PageProps<"/login">) {
  * Um cookie expirado não causa redirecionamento: o formulário é exibido.
  */
 async function LoginGate({ searchParams }: { searchParams: PageProps<"/login">["searchParams"] }) {
+  // Várias clínicas, domínio principal: não há clínica para entrar.
+  if (await isClinicAddressMissing()) return <ClinicAddressHint domain={getServerEnv().CLINNI_BASE_DOMAIN ?? "clinni.com.br"} />;
   const [session, params, clinicName] = await Promise.all([getCurrentSession(), searchParams, getPublicClinicName()]);
   const next = sanitizeNextPath(typeof params.next === "string" ? params.next : undefined);
   if (session) redirect(next);
@@ -47,6 +50,18 @@ async function LoginGate({ searchParams }: { searchParams: PageProps<"/login">["
       ) : null}
       <LoginForm next={next} />
     </>
+  );
+}
+
+function ClinicAddressHint({ domain }: { domain: string }) {
+  return (
+    <div className="space-y-3">
+      <h1 className="text-title-2 font-semibold tracking-tight">Entre pelo endereço da sua clínica</h1>
+      <p className="text-muted-foreground">
+        Cada clínica tem um endereço próprio na Clinni, como <span className="font-medium text-foreground">suaclinica.{domain}</span>.
+        Se não souber o seu, fale com quem administra a conta da clínica.
+      </p>
+    </div>
   );
 }
 

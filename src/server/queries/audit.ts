@@ -53,7 +53,7 @@ async function resolveSubjectNames(rows: AuditRow[]): Promise<Map<string, string
     ),
   ];
   if (ids.length === 0) return new Map();
-  const users = await getDb().user.findMany({
+  const users = await (await getDb()).user.findMany({
     where: { id: { in: ids } },
     select: { id: true, name: true },
   });
@@ -78,7 +78,7 @@ async function toViews(rows: AuditRow[]): Promise<AuditEntryView[]> {
 
 export async function getRecentAuditEntries(limit = 100): Promise<AuditEntryView[]> {
   await requirePermission("audit:read");
-  const rows = await getDb().auditLog.findMany({
+  const rows = await (await getDb()).auditLog.findMany({
     orderBy: { createdAt: "desc" },
     take: Math.min(Math.max(limit, 1), 500),
     select: AUDIT_SELECT,
@@ -89,7 +89,7 @@ export async function getRecentAuditEntries(limit = 100): Promise<AuditEntryView
 /** Eventos de acesso (entradas, saídas e bloqueios) para o resumo do dashboard. */
 export async function getRecentAccessEvents(limit = 6): Promise<AuditEntryView[]> {
   await requirePermission("audit:read");
-  const rows = await getDb().auditLog.findMany({
+  const rows = await (await getDb()).auditLog.findMany({
     where: { action: { startsWith: "auth." } },
     orderBy: { createdAt: "desc" },
     take: Math.min(Math.max(limit, 1), 50),
