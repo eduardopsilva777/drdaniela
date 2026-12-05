@@ -1,6 +1,6 @@
 "use server";
 
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
 
 import { sanitizeNextPath } from "@/lib/auth/redirect";
@@ -52,11 +52,13 @@ export async function loginAction(
   try {
     const meta = await getRequestMeta();
     result = await authenticateWithPassword(
-      getDb(),
+      (await getDb()),
       { email: parsed.data.email, password: parsed.data.password, ...meta },
       { session: getSessionPolicy(), throttle: getLoginThrottlePolicy() },
     );
   } catch (error) {
+    // Endereço sem clínica ativa (multi-clínica): responde 404, não "indisponível".
+    unstable_rethrow(error);
     logger.error("auth.login.error", { err: error });
     return { status: "error", message: UNAVAILABLE, email: submittedEmail };
   }
@@ -85,7 +87,7 @@ export async function logoutAction(): Promise<void> {
 
   if (session) {
     const meta = await getRequestMeta();
-    await getDb().$transaction(async (tx) => {
+    await (await getDb()).$transaction(async (tx) => {
       await invalidateSession(tx, session.sessionId);
       await recordAudit(tx, {
         actorId: session.user.id,

@@ -17,7 +17,7 @@ export async function searchSchedulableLeads(query: string, limit = 8) {
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
   const digits = phoneDigits(trimmed);
-  return getDb().lead.findMany({
+  return (await getDb()).lead.findMany({
     where: {
       status: { in: ["NEW", "IN_PROGRESS", "SCHEDULED"] },
       patientId: null,
@@ -101,7 +101,7 @@ export interface AgendaQuery {
 /** Agendamentos que começam no intervalo [start, end), em ordem de horário. */
 export async function getAgendaAppointments(query: AgendaQuery): Promise<AgendaAppointment[]> {
   await requirePermission("appointments:read");
-  const rows = await getDb().appointment.findMany({
+  const rows = await (await getDb()).appointment.findMany({
     where: {
       startsAt: { gte: query.start, lt: query.end },
       ...(query.professionalId ? { professionalId: query.professionalId } : {}),
@@ -117,7 +117,7 @@ export async function getAgendaAppointments(query: AgendaQuery): Promise<AgendaA
 /** Retornos de um paciente que ainda podem ser vinculados a um novo agendamento. */
 export async function getSchedulableReturns(patientId: string) {
   await requirePermission("returns:read");
-  return getDb().patientReturn.findMany({
+  return (await getDb()).patientReturn.findMany({
     where: { patientId, status: { in: ["PENDING", "MISSED"] } },
     orderBy: { dueDate: "asc" },
     take: 20,

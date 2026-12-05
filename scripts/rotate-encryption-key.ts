@@ -16,7 +16,7 @@ import { parseArgs } from "node:util";
 import { loadEnvConfig } from "@next/env";
 
 import { parseEncryptionKey } from "../src/server/crypto/field-encryption";
-import { createPrismaClient } from "../src/server/db/prisma";
+import { openScriptDb } from "./lib/clinic-db";
 import { rotateDataEncryption, type RotationCounts } from "../src/server/maintenance/rotate-encryption-key";
 
 loadEnvConfig(process.cwd(), process.env.NODE_ENV !== "production", { info: () => {}, error: console.error });
@@ -31,15 +31,17 @@ function describe(label: string, counts: RotationCounts, apply: boolean): string
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { apply: { type: "boolean", default: false } }, strict: true });
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error("DATABASE_URL não definida.");
+  const { values } = parseArgs({
+    options: { apply: { type: "boolean", default: false }, clinic: { type: "string" } },
+    strict: true,
+  });
 
   const current = parseEncryptionKey(process.env.DATA_ENCRYPTION_KEY);
   const previous = parseEncryptionKey(process.env.DATA_ENCRYPTION_KEY_PREVIOUS, "DATA_ENCRYPTION_KEY_PREVIOUS");
   if (current.equals(previous)) throw new Error("DATA_ENCRYPTION_KEY e DATA_ENCRYPTION_KEY_PREVIOUS são iguais.");
 
-  const db = createPrismaClient(databaseUrl);
+  const { db, label } = await openScriptDb(values.clinic);
+  console.log(`Clínica: ${label}`);
   try {
     const report = await rotateDataEncryption(db, { keyring: { current, previous: [previous] }, apply: values.apply ?? false });
     console.log(`\nRotação da DATA_ENCRYPTION_KEY — ${report.apply ? "EXECUTADA" : "simulação (use --apply para executar)"}\n`);

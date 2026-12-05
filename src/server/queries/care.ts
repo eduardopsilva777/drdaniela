@@ -48,7 +48,7 @@ function returnsWhere(situacao: ReturnFilters["situacao"], today: string): Prism
 
 export async function listReturnsWorklist(filters: ReturnFilters, today: string) {
   await requirePermission("returns:read");
-  const db = getDb();
+  const db = await getDb();
   const search = patientSearch(filters.busca);
   const where: Prisma.PatientReturnWhereInput = {
     AND: [returnsWhere(filters.situacao, today), ...(search ? [{ patient: search }] : [])],
@@ -84,7 +84,7 @@ export async function listReturnsWorklist(filters: ReturnFilters, today: string)
 
 export async function listReminders(status: ReminderStatus | undefined, search: string | undefined, page: number) {
   await requirePermission("returns:read");
-  const db = getDb();
+  const db = await getDb();
   const patient = patientSearch(search);
   const where: Prisma.ReminderWhereInput = {
     ...(status ? { status } : {}),
@@ -132,7 +132,7 @@ export async function listReminders(status: ReminderStatus | undefined, search: 
 
 export async function listProtocols(includeInactive: boolean) {
   await requirePermission("procedures:read");
-  const rows = await getDb().protocol.findMany({
+  const rows = await (await getDb()).protocol.findMany({
     where: includeInactive ? undefined : { isActive: true },
     orderBy: [{ isActive: "desc" }, { name: "asc" }],
     select: {

@@ -30,7 +30,7 @@ export const getCurrentSession = cache(async (): Promise<ValidatedSession | null
   await connection();
   const token = await readSessionToken();
   if (!token) return null;
-  return validateSessionToken(getDb(), token, getSessionPolicy());
+  return validateSessionToken((await getDb()), token, getSessionPolicy());
 });
 
 export async function getCurrentUser(): Promise<SessionUser | null> {
@@ -77,7 +77,7 @@ export async function requirePermission(permission: Permission): Promise<Session
   if (hasPermission(user.role, permission)) return user;
 
   const meta = await getRequestMeta();
-  await recordAudit(getDb(), {
+  await recordAudit((await getDb()), {
     actorId: user.id,
     action: "auth.access_denied",
     metadata: { permission },

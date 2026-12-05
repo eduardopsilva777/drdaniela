@@ -1,7 +1,7 @@
 import { after, type NextRequest } from "next/server";
 
 import { getAutomationDependencies } from "@/server/assistant/runtime";
-import { getDb } from "@/server/db";
+import { getDb, type DbClient } from "@/server/db";
 import { getServerEnv } from "@/server/env";
 import { logger } from "@/server/logger";
 import { processAssistantQueue } from "@/server/services/assistant";
@@ -36,7 +36,7 @@ const MAX_BODY_BYTES = 1024 * 1024;
  * possível agendar (fora do ciclo de requisição do Next), as mensagens ficam
  * pendentes e o ciclo de automação as processa — o webhook nunca falha por isso.
  */
-function scheduleAssistant(db: ReturnType<typeof getDb>) {
+function scheduleAssistant(db: DbClient) {
   try {
     after(async () => {
       try {
@@ -94,8 +94,9 @@ export async function POST(request: Request) {
     return Response.json({ ignored: true });
   }
 
+  // Fora do try: endereço sem clínica ativa responde 404 (a Meta não reenvia).
+  const db = await getDb();
   try {
-    const db = getDb();
     const summary = await processWebhookPayload(db, parsed.data);
     if (summary.processed > 0) scheduleAssistant(db);
     return Response.json(summary);

@@ -1,6 +1,6 @@
 # Clinni
 
-CRM para clínicas de estética — nesta versão, uma clínica por instalação: leads e funil comercial, pacientes, agenda, protocolos de tratamento com retornos e lembretes, conversas de WhatsApp (preparadas para a API oficial) com assistente virtual — incluindo IA conversacional que usa as ferramentas do CRM com segurança — e indicadores, com segurança e LGPD desde a base.
+CRM para clínicas de estética, com **várias clínicas na mesma instalação** (cada uma com endereço e banco próprios) ou uma clínica só: leads e funil comercial, pacientes, agenda, protocolos de tratamento com retornos e lembretes, conversas de WhatsApp (preparadas para a API oficial) com assistente virtual — incluindo IA conversacional que usa as ferramentas do CRM com segurança — e indicadores, com segurança e LGPD desde a base.
 
 ## Situação dos módulos
 
@@ -17,9 +17,11 @@ Um módulo só aparece como disponível quando funciona de ponta a ponta (telas,
 | 7 | WhatsApp | **Concluída (estrutura)** | Adaptadores de desenvolvimento e da Cloud API, webhook com assinatura e idempotência, conversas vinculadas a leads/pacientes, janela de 24h, status de entrega/leitura. **Envio real depende das credenciais da Meta** (veja abaixo) |
 | 8 | Equipe e LGPD | **Concluída** | Gestão de contas na interface (perfis, desativação, senha provisória com troca obrigatória), troca da própria senha, rotina de retenção de dados técnicos |
 | 9 | Assistente virtual | **Concluída (IA real depende de credencial)** | Fila de atendimento, base de conhecimento com versões e aprovação, pendências de curadoria, tarefas da equipe, consentimentos e três motores: por regras (sem IA), guiado e **IA conversacional** — respostas geradas na hora a partir da personalidade configurada, do contexto do contato e da base aprovada, com ferramentas do CRM validadas no servidor (cadastro de leads, agenda com confirmação explícita, transferência, retornos, acompanhamentos), checagem das respostas e controle de custo. Testada com provedor simulado; **nunca chamada contra a API real neste ambiente** ([detalhes](docs/assistente-ia.md)) |
+| 10 | Várias clínicas | **Concluída (WhatsApp real por clínica pendente)** | Cada clínica com endereço próprio (`bellavita.clinni.com.br`) e schema próprio no PostgreSQL, cadastro central, comandos para criar/listar/desativar/migrar clínicas, agendador que percorre todas as clínicas, 404 para endereço desconhecido. Sem `CLINNI_BASE_DOMAIN`, funciona como antes ([detalhes](docs/multi-clinica.md)) |
 
 ### Pendências reais e limitações
 
+- **WhatsApp com várias clínicas:** as credenciais da Meta ainda são uma só por instalação; com `CLINNI_BASE_DOMAIN`, `WHATSAPP_PROVIDER=cloud_api` é recusado até existirem número e credenciais por clínica. Outras pendências do multi-clínica (chave de cifragem por clínica, logotipo, painel da WYSEX) em [`docs/multi-clinica.md`](docs/multi-clinica.md#ainda-falta-próximas-etapas).
 - **WhatsApp real:** o código da Cloud API está pronto e testado com respostas simuladas da API, mas **nunca foi exercitado contra a Meta** — faltam número verificado, token, segredo do app e modelos aprovados. Passo a passo em [`docs/whatsapp.md`](docs/whatsapp.md). Sem isso, use `WHATSAPP_PROVIDER=disabled` (padrão em produção): nada é enviado e os lembretes ficam visíveis no CRM.
 - **Agendador do ciclo de automação:** o endpoint `/api/jobs/automation` (lembretes, acompanhamentos, fila do assistente e reenvios; `/api/jobs/reminders` continua como sinônimo) existe e as configurações prontas (crontab, systemd, Vercel, GitHub Actions) estão em [`docs/operacao.md`](docs/operacao.md#3-agendador-da-fila-de-lembretes), mas o agendador precisa ser ligado na hospedagem. Sem ele, a fila só é processada pelo botão “Processar fila” (perfis Profissional e Administração) — e o servidor avisa no log ao iniciar sem `CRON_SECRET`.
 - **Retenção de dados pessoais:** a rotina automática cobre apenas dados técnicos. Prazos de guarda de dados de pacientes e anonimização de leads antigos dependem de decisão jurídica da clínica — veja [`docs/seguranca-e-lgpd.md`](docs/seguranca-e-lgpd.md).
@@ -99,7 +101,10 @@ O seed cria também leads, pacientes, agenda (com datas relativas a hoje), um pr
 | `npm run db:seed` | Dados fictícios de desenvolvimento |
 | `npm run db:reset` | Recria o banco de desenvolvimento do zero e roda o seed (pede confirmação) |
 | `npm run db:studio` | Prisma Studio |
-| `npm run user:create` | Cria uma conta pela linha de comando (primeira conta de administração) |
+| `npm run clinic:create` | Cria uma clínica (schema próprio, estrutura do CRM e cadastro) — `-- --slug bellavita --name "…"` |
+| `npm run clinic:list` / `clinic:migrate` | Lista as clínicas / aplica as migrations em todas (a cada deploy) |
+| `npm run clinic:activate` / `clinic:deactivate` / `clinic:rename` / `clinic:adopt` | Gestão das clínicas ([detalhes](docs/multi-clinica.md#comandos)) |
+| `npm run user:create` | Cria uma conta pela linha de comando (primeira conta de administração; `--clinic` com várias clínicas) |
 | `npm run user:reset-password` | Redefine a senha pela linha de comando e encerra as sessões |
 | `npm run data:retention` | Retenção de dados técnicos — **simula**; `-- --apply` executa |
 | `npm run data:rotate-key` | Rotação da `DATA_ENCRYPTION_KEY` (observações, mensagens, notas do assistente e pendências) — **simula**; `-- --apply` recifra ([procedimento](docs/operacao.md#rotação-da-data_encryption_key)) |
@@ -124,6 +129,8 @@ Validadas com Zod na inicialização (`src/instrumentation.ts`); se algo estiver
 | `DATABASE_URL` | sim | Conexão PostgreSQL |
 | `TEST_DATABASE_URL` | testes | Banco exclusivo dos testes de integração (diferente de `DATABASE_URL`) |
 | `APP_URL` | recomendada | URL pública. Com `https://`, ativa HSTS e `upgrade-insecure-requests` |
+| `CLINNI_BASE_DOMAIN` | várias clínicas | Domínio principal (ex.: `clinni.com.br`; em desenvolvimento, `localhost`). Liga o modo multi-clínica ([detalhes](docs/multi-clinica.md)) |
+| `CLINIC_DB_POOL_MAX` | não | Conexões ao banco por clínica, em cada processo (padrão 5) |
 | `APP_TIMEZONE` | não | Fuso da clínica (padrão `America/Sao_Paulo`) |
 | `LOG_LEVEL` | não | `debug`, `info` (padrão), `warn`, `error` |
 | `SESSION_MAX_AGE_HOURS` | não | Duração máxima da sessão (padrão 12) |
@@ -199,6 +206,7 @@ Documentação por domínio:
 - [Protocolos, retornos e lembretes](docs/protocolos-e-retornos.md)
 - [Integração com o WhatsApp](docs/whatsapp.md)
 - [Assistente virtual e IA conversacional](docs/assistente-ia.md)
+- [Várias clínicas (multi-clínica)](docs/multi-clinica.md)
 - [Hospedagem: Node.js × OpenNext × vinext](docs/hospedagem.md)
 - [Segurança e LGPD](docs/seguranca-e-lgpd.md)
 - [Operação em produção (deploy, agendador, backups, rotação de chaves, recuperação)](docs/operacao.md)
@@ -246,7 +254,7 @@ Em produção: `npm run db:deploy` (aplica migrations sem criar novas). **Faça 
 
 ## Testes
 
-375 testes (Vitest), em duas camadas:
+393 testes (Vitest), em duas camadas:
 
 - **Unitários** (`tests/unit`): senhas, tokens, permissões, redirecionamento, validações (Zod) de todos os módulos, redação de logs, ambiente (incluindo regras do WhatsApp), datas no fuso, telefones, dinheiro, cálculo de protocolos, posicionamento da agenda, assinatura/leitura de webhooks (inclusive sobre bytes brutos), adaptador da Cloud API (sem vazar token em logs), cifragem, redação de erros do PostgreSQL, avisos de configuração de produção e a trava do banco de testes.
 - **Integração** (`tests/integration`, PostgreSQL real): sessões e login com limite de tentativas; restrições do banco; leads (duplicidade, funil, interações, conversão transacional e concorrente, exclusão); pacientes (consentimentos, cifragem, acesso clínico auditado, exportação); agenda (fuso, conflitos inclusive com criações simultâneas, janela de datas, reagendamento com histórico, transições, reflexo no funil); protocolos e retornos (cálculo, recálculo, cancelamento, vínculo com a agenda); fila de lembretes (simulação, novas tentativas, falha definitiva, processadores concorrentes, trava presa); WhatsApp (webhook idempotente, status, janela de 24h, simulação); rotas públicas (assinatura do webhook, segredo do cron, exportação recusada vinda de outro site); equipe, troca de senha com limite de tentativas, retenção e rotação da chave; assistente virtual (fila, motores por regras e guiado, base de conhecimento, curadoria) e **IA conversacional** de ponta a ponta com provedor roteirizado — conversa com dúvida, cadastro, agendamento com confirmação e consentimento; isolamento e minimização do contexto; notas cifradas; transferência; limite mensal; falhas; janela de 24h; retornos de protocolo; acompanhamentos.

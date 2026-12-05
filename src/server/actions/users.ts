@@ -71,7 +71,7 @@ export async function changeOwnPasswordAction(formData: FormData): Promise<Actio
     const input = passwordChangeSchema.parse(formDataToObject(formData));
     const meta = await getRequestMeta();
     await changeOwnPassword(
-      getDb(),
+      (await getDb()),
       { id: session.user.id, name: session.user.name, role: session.user.role, ...meta },
       { currentPassword: input.currentPassword, newPassword: input.newPassword },
       session.sessionId,

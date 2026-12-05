@@ -12,6 +12,8 @@
  *
  * Uso: npm run db:seed
  */
+import { parseArgs } from "node:util";
+
 import { loadEnvConfig } from "@next/env";
 
 import type { Prisma } from "../src/generated/prisma/client";
@@ -21,7 +23,8 @@ import { DEFAULT_ASSISTANT_CONFIG } from "../src/lib/assistant-config";
 import type { StaffRole } from "../src/lib/auth/permissions";
 import { recordAudit } from "../src/server/audit";
 import { hashPassword } from "../src/server/auth/password";
-import { createPrismaClient, type DbClient } from "../src/server/db/prisma";
+import { openScriptDb } from "../scripts/lib/clinic-db";
+import type { DbClient } from "../src/server/db/prisma";
 
 loadEnvConfig(process.cwd(), true, { info: () => {}, error: console.error });
 
@@ -685,15 +688,16 @@ async function main() {
     );
   }
 
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error("DATABASE_URL não definida.");
-
   const password = process.env.SEED_USER_PASSWORD;
   if (!password || password.length < 12) {
     throw new Error("Defina SEED_USER_PASSWORD (mínimo de 12 caracteres) no arquivo .env.");
   }
 
-  const db = createPrismaClient(databaseUrl);
+  // Várias clínicas: npx tsx prisma/seed.ts --clinic demo (ou SEED_CLINIC=demo).
+  const { values } = parseArgs({ options: { clinic: { type: "string" } }, strict: false });
+  const clinic = typeof values.clinic === "string" ? values.clinic : process.env.SEED_CLINIC?.trim() || undefined;
+  const { db, label } = await openScriptDb(clinic);
+  console.log(`Clínica: ${label}`);
   try {
     const users = await seedUsers(db, password);
     const procedures = await seedProcedures(db);

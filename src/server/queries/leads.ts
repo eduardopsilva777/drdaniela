@@ -104,7 +104,7 @@ export interface BoardColumn {
 
 export async function getLeadBoard(filters: LeadFilters, now: Date = new Date()): Promise<BoardColumn[]> {
   await requirePermission("leads:read");
-  const db = getDb();
+  const db = await getDb();
   const base = buildWhere(filters);
   const since = new Date(now.getTime() - CLOSED_COLUMNS_WINDOW_DAYS * 24 * 60 * 60 * 1000);
 
@@ -144,7 +144,7 @@ const SORTS: Record<LeadFilters["ordem"], Prisma.LeadOrderByWithRelationInput[]>
 
 export async function getLeadTable(filters: LeadFilters) {
   await requirePermission("leads:read");
-  const db = getDb();
+  const db = await getDb();
   const where: Prisma.LeadWhereInput = {
     AND: [buildWhere(filters), ...(filters.status ? [{ status: filters.status }] : [])],
   };
@@ -163,7 +163,7 @@ export async function getLeadTable(filters: LeadFilters) {
 
 export async function getLeadDetail(leadId: string) {
   await requirePermission("leads:read");
-  const lead = await getDb().lead.findUnique({
+  const lead = await (await getDb()).lead.findUnique({
     where: { id: leadId },
     include: {
       owner: { select: { id: true, name: true } },
@@ -198,7 +198,7 @@ export type LeadDetail = Awaited<ReturnType<typeof getLeadDetail>>;
 export async function getUpcomingCommercialActions(now: Date, horizonDays: number, limit: number) {
   await requirePermission("leads:read");
   const until = new Date(now.getTime() + horizonDays * 24 * 60 * 60 * 1000);
-  const rows = await getDb().lead.findMany({
+  const rows = await (await getDb()).lead.findMany({
     where: { status: { in: ["NEW", "IN_PROGRESS", "SCHEDULED"] }, nextActionAt: { not: null, lte: until } },
     select: CARD_SELECT,
     orderBy: { nextActionAt: "asc" },

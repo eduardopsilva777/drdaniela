@@ -59,6 +59,24 @@ export const serverEnvSchema = z
     /** Segredo exigido pelo endpoint que processa a fila de lembretes (cron). */
     CRON_SECRET: optionalSecret(32),
 
+    /**
+     * Multi-clínica: domínio principal da Clinni (ex.: clinni.com.br; em
+     * desenvolvimento, localhost). Com ele, cada clínica é acessada pelo próprio
+     * endereço (bellavita.clinni.com.br) e tem os dados num schema só dela.
+     * Vazio: instalação de uma clínica só, com os dados no schema de DATABASE_URL.
+     */
+    CLINNI_BASE_DOMAIN: z.preprocess(
+      (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+      z
+        .string()
+        .trim()
+        .toLowerCase()
+        .regex(/^(localhost|([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})$/, { error: "domínio inválido (ex.: clinni.com.br)" })
+        .optional(),
+    ),
+    /** Conexões ao banco por clínica, em cada processo (multi-clínica). */
+    CLINIC_DB_POOL_MAX: z.coerce.number().int().min(1).max(50).default(5),
+
     REMINDER_RETURN_DAYS_BEFORE: z.coerce.number().int().min(0).max(30).default(2),
     REMINDER_APPOINTMENT_HOURS_BEFORE: z.coerce.number().int().min(1).max(168).default(24),
 
@@ -148,6 +166,15 @@ export const serverEnvSchema = z
     }
     if (env.AI_PROVIDER === "anthropic" && !env.ANTHROPIC_API_KEY) {
       context.addIssue({ code: "custom", path: ["ANTHROPIC_API_KEY"], message: "obrigatória com AI_PROVIDER=anthropic" });
+    }
+    if (env.WHATSAPP_PROVIDER === "cloud_api" && env.CLINNI_BASE_DOMAIN) {
+      // As credenciais da Meta ainda são uma só por instalação: todas as
+      // clínicas enviariam pelo mesmo número. Bloqueado até existirem por clínica.
+      context.addIssue({
+        code: "custom",
+        path: ["WHATSAPP_PROVIDER"],
+        message: "cloud_api ainda não funciona com várias clínicas (CLINNI_BASE_DOMAIN): o número do WhatsApp seria o mesmo para todas",
+      });
     }
     if (env.WHATSAPP_PROVIDER === "cloud_api") {
       for (const key of [

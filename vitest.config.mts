@@ -14,6 +14,9 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // Os testes não dependem do .env de desenvolvimento para o modo multi-clínica:
+    // por padrão rodam como instalação única; os testes de clínicas ligam o modo.
+    env: { CLINNI_BASE_DOMAIN: "" },
     projects: [
       {
         extends: true,

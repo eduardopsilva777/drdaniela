@@ -215,7 +215,7 @@ const TOOL_LABELS: Record<string, string> = {
 async function AiUsageSection({ periodDays }: { periodDays: number }) {
   const env = getServerEnv();
   const monthStart = zonedDateTime(startOfMonthKey(todayKey(env.APP_TIMEZONE)), "00:00", env.APP_TIMEZONE);
-  const [usage, config] = await Promise.all([getAiUsageOverview(periodDays, monthStart), getAssistantConfig(getDb())]);
+  const [usage, config] = await Promise.all([getAiUsageOverview(periodDays, monthStart), getAssistantConfig((await getDb()))]);
   const budgetMicros = Math.round(config.agent.monthlyBudgetUsd * 1_000_000);
   const followUpsSent = usage.followUps.COMPLETED ?? 0;
   const followUpsSkipped = usage.followUps.SKIPPED ?? 0;
@@ -567,7 +567,7 @@ async function GapsTab({ filters, user }: { filters: AssistantFilters; user: Ses
 // -----------------------------------------------------------------------------
 
 async function SettingsTab({ user }: { user: SessionUser }) {
-  const db = getDb();
+  const db = await getDb();
   const [config, meta, procedures, professionals] = await Promise.all([
     getAssistantConfig(db),
     getAssistantSettingsMeta(db),
