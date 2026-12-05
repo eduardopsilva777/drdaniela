@@ -122,7 +122,7 @@ describe("observações do paciente", () => {
     expect(raw.content).not.toContain("sensível");
 
     const { notes } = await readPatientNotes(db, team.asProfessional, patient.id, key);
-    expect(notes[0]).toMatchObject({ content: "Texto sensível", readable: true, authorName: "Daniela Profissional" });
+    expect(notes[0]).toMatchObject({ content: "Texto sensível", readable: true, authorName: "Paula Profissional" });
 
     // Texto cifrado copiado para outro paciente não é aceito (dado autenticado).
     const other = await createTestPatient(db);

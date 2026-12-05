@@ -162,11 +162,22 @@ describe("checagem das respostas da IA generativa", () => {
     expect(checkAgentReply("Garantimos o resultado, sem nenhum risco.", base)).toMatchObject({ ok: false, reason: "guarantee" });
     expect(checkAgentReply("Temos **ótimas** opções", base)).toMatchObject({ ok: false, reason: "markdown" });
     expect(checkAgentReply("Oi! Sou a assistente virtual da clínica. Como posso ajudar?", base)).toMatchObject({ ok: false, reason: "repetition" });
-    expect(checkAgentReply("Aqui é a Dra. Daniela, tudo bem?", base)).toMatchObject({ ok: false, reason: "identity" });
-    expect(checkAgentReply("Oi! Você está falando com a Dra Daniela.", base)).toMatchObject({ ok: false, reason: "identity" });
+    expect(checkAgentReply("Aqui é a Dra. Paula, tudo bem?", base)).toMatchObject({ ok: false, reason: "identity" });
+    expect(checkAgentReply("Oi! Você está falando com a Dra Paula.", base)).toMatchObject({ ok: false, reason: "identity" });
     // Mencionar a profissional não é se passar por ela.
-    expect(checkAgentReply("Na avaliação você conversa com a Dra. Daniela, que indica o melhor caminho.", base)).toEqual({ ok: true });
+    expect(checkAgentReply("Na avaliação você conversa com a Dra. Paula, que indica o melhor caminho.", base)).toEqual({ ok: true });
     expect(checkAgentReply("a".repeat(701), base)).toMatchObject({ ok: false, reason: "too_long" });
+  });
+
+  it("bloqueia se apresentar com o nome de alguém da equipe da clínica", () => {
+    const withStaff = { ...base, staffNames: ["Dra. Marina Costa", "Júlia Ramos", "Al"] };
+    expect(checkAgentReply("Oi, sou a Marina! Como posso ajudar?", withStaff)).toMatchObject({ ok: false, reason: "identity" });
+    expect(checkAgentReply("Oi! Aqui é a Julia, da recepção.", withStaff)).toMatchObject({ ok: false, reason: "identity" });
+    // Citar a pessoa continua permitido; nomes muito curtos não viram regra.
+    expect(checkAgentReply("A avaliação é feita pela Marina, que indica o melhor caminho.", withStaff)).toEqual({ ok: true });
+    expect(checkAgentReply("Sou a assistente virtual e já te ajudo com isso.", withStaff)).toEqual({ ok: true });
+    // Sem a lista de nomes, só os padrões gerais valem.
+    expect(checkAgentReply("Oi, sou a Marina! Como posso ajudar?", base)).toEqual({ ok: true });
   });
 });
 

@@ -77,7 +77,7 @@ export function actorOf(user: { id: string; name: string; role: UserRole }): Act
 export async function createTeam(db: DbClient) {
   const [admin, professional, reception] = await Promise.all([
     createTestUser(db, { name: "Helena Admin", role: "ADMIN" }),
-    createTestUser(db, { name: "Daniela Profissional", role: "PROFESSIONAL" }),
+    createTestUser(db, { name: "Paula Profissional", role: "PROFESSIONAL" }),
     createTestUser(db, { name: "Rafaela Recepção", role: "RECEPTION" }),
   ]);
   return {

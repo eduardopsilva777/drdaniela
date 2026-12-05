@@ -63,7 +63,7 @@ describe("gestão da equipe", () => {
     ).rejects.toThrow(/ao menos uma conta de administração/);
 
     // Com outra administração ativa, rebaixar é permitido.
-    await updateStaffAccount(db, team.asAdmin, team.professional.id, { name: "Daniela", role: "ADMIN" });
+    await updateStaffAccount(db, team.asAdmin, team.professional.id, { name: "Paula", role: "ADMIN" });
     await updateStaffAccount(db, team.asAdmin, team.admin.id, { name: "Helena Admin", role: "PROFESSIONAL" });
     expect((await db.user.findUniqueOrThrow({ where: { id: team.admin.id } })).role).toBe("PROFESSIONAL");
   });

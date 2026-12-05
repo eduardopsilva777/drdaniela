@@ -661,7 +661,7 @@ async function buildAgentInput(
     deps.timeZone,
   );
   const owner = conversation.patientId ? { patientId: conversation.patientId } : conversation.leadId ? { leadId: conversation.leadId } : null;
-  const [upcoming, returns, lastVisit, bookingProcedure, passages] = await Promise.all([
+  const [upcoming, returns, lastVisit, bookingProcedure, passages, staff] = await Promise.all([
     owner
       ? db.appointment.findMany({
           where: { ...owner, status: { in: ["SCHEDULED", "CONFIRMED"] }, startsAt: { gt: now } },
@@ -684,7 +684,12 @@ async function buildAgentInput(
     loadPublishedPassages(db).then((all) =>
       selectPassages([...loaded.maskedMessages, ...loaded.history.slice(-2).map((message) => message.text)].join("\n"), all).slice(0, 8),
     ),
+    db.user.findMany({ where: { isActive: true, id: { not: ASSISTANT_USER_ID } }, select: { name: true } }),
   ]);
+  // A resposta não pode se apresentar como alguém da equipe. Se a assistente
+  // tiver o mesmo nome de alguém, esse nome continua liberado para ela.
+  const assistantFirstName = normalizeText(config.assistantName).split(" ")[0] ?? "";
+  const staffNames = staff.map((user) => user.name).filter((name) => normalizeText(name).split(" ")[0] !== assistantFirstName);
 
   const appointments: AppointmentOption[] = upcoming.map((appointment) => toAppointmentOption(appointment, deps.timeZone));
   const profile: AgentContactProfile & { ambiguous: boolean } = {
@@ -719,6 +724,7 @@ async function buildAgentInput(
     returns,
     bookingProcedure: bookingProcedure?.name ?? null,
     followUpHoursSilent: ctx.followUpHoursSilent,
+    staffNames,
   };
 }
 

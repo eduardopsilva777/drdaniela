@@ -178,10 +178,10 @@ describe("respostas com a base aprovada", () => {
     const [result] = await converse(["quanto custa a avaliação?"]);
     expect(result!.outcome).toBe("ANSWERED");
     expect(result!.sourceIds).toEqual([PASSAGES[0]!.id]);
-    expect(result!.reply).toMatch(/^Olá! Eu sou Assistente virtual, assistente virtual da Clínica Dra\. Daniela Zilioli\./);
+    expect(result!.reply).toMatch(/^Olá! Eu sou Assistente virtual, assistente virtual da Clínica./);
     expect(result!.reply).toContain("R$ 150,00");
     expect(result!.reply).toContain(DEFAULT_ASSISTANT_CONFIG.messages.askName);
-    expect(result!.reply).not.toMatch(/sou a Dra|Daniela aqui/i);
+    expect(result!.reply).not.toMatch(/sou a Dra|Paula aqui/i);
   });
 
   it("sem resposta aprovada admite que não sabe, registra a pendência e oferece a equipe", async () => {

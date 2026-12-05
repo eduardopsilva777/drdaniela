@@ -4,8 +4,8 @@ import { loginSchema, newPasswordSchema } from "@/lib/validation/auth";
 
 describe("validação do login", () => {
   it("normaliza o e-mail (espaços e maiúsculas)", () => {
-    const parsed = loginSchema.parse({ email: "  Daniela@Clinica.COM.br ", password: "x" });
-    expect(parsed.email).toBe("daniela@clinica.com.br");
+    const parsed = loginSchema.parse({ email: "  Paula@Clinica.COM.br ", password: "x" });
+    expect(parsed.email).toBe("paula@clinica.com.br");
   });
 
   it("rejeita e-mail inválido, senha vazia e entradas não textuais", () => {

@@ -110,7 +110,7 @@ O seed cria também leads, pacientes, agenda (com datas relativas a hoje), um pr
 A primeira conta de administração é criada pela linha de comando; as demais, pela tela **Equipe** (menu Gestão):
 
 ```bash
-npm run user:create -- --email daniela@clinica.com.br --name "Daniela Zilioli" --role ADMIN
+npm run user:create -- --email admin@suaclinica.com.br --name "Nome da Pessoa" --role ADMIN
 ```
 
 Na tela Equipe, a administração cria contas, muda perfis, desativa/reativa e gera **senhas provisórias** (exibidas uma única vez; a troca é exigida no primeiro acesso). Contas nunca são excluídas — a auditoria depende delas. O sistema impede desativar a própria conta e ficar sem nenhuma administração ativa.

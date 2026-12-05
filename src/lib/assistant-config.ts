@@ -246,7 +246,7 @@ const DEFAULT_WEEKLY_HOURS: AssistantConfig["booking"]["weeklyHours"] = [
 export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
   enabled: true,
   assistantName: "Assistente virtual",
-  clinicName: "Clínica Dra. Daniela Zilioli",
+  clinicName: "Clínica",
   teamHoursText: "",
   persona: DEFAULT_ASSISTANT_PERSONA,
   agent: DEFAULT_ASSISTANT_AGENT,
