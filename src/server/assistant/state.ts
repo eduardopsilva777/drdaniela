@@ -27,6 +27,8 @@ export const appointmentOptionSchema = z.object({
   time: z.string().max(5),
   professionalId: z.uuid(),
   durationMinutes: z.number().int().positive(),
+  /** Início (ISO) — para a política de antecedência de remarcação e cancelamento. */
+  startsAt: z.string().optional(),
 });
 
 export type AppointmentOption = z.output<typeof appointmentOptionSchema>;

@@ -153,6 +153,8 @@ export const assistantConfigSchema = z.object({
     slotStepMinutes: z.number().int().min(10).max(120),
     /** Antecedência mínima entre a conversa e o horário oferecido. */
     minNoticeHours: z.number().int().min(0).max(168),
+    /** Remarcar ou cancelar com menos horas que isso fica com a equipe (0 = sem limite). */
+    changeNoticeHours: z.number().int().min(0).max(168),
     maxDaysAhead: z.number().int().min(1).max(90),
     maxOptions: z.number().int().min(2).max(6),
   }),
@@ -269,6 +271,7 @@ export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
     weeklyHours: DEFAULT_WEEKLY_HOURS,
     slotStepMinutes: 30,
     minNoticeHours: 12,
+    changeNoticeHours: 24,
     maxDaysAhead: 21,
     maxOptions: 4,
   },

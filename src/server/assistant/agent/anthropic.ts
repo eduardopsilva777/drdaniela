@@ -10,8 +10,11 @@ import type { AgentMessage, AgentModel, AgentRequest, AgentResponse, AgentStopRe
  *
  * - Ferramentas com `strict: true` (argumentos sempre no schema) e resposta
  *   final em JSON Schema (`output_config.format`): texto ao contato + sinais.
- * - Instruções fixas com cache de prompt (identidade e regras se repetem em
- *   todas as conversas); o contexto de cada contato vai nas mensagens.
+ * - Cache de prompt em duas camadas: marcação fixa no fim das instruções
+ *   (ferramentas + regras, iguais em todas as conversas) e cache automático
+ *   no fim da conversa, que avança a cada chamada. Assim, num turno com
+ *   ferramentas, as chamadas seguintes leem do cache o contexto do contato e
+ *   os resultados anteriores em vez de pagar tudo de novo.
  * - Recusa por política: o servidor da Anthropic tenta o modelo indicado
  *   (`fallbacks: "default"`).
  * - O conteúdo devolvido pelo modelo (inclusive blocos de raciocínio) volta
@@ -102,6 +105,7 @@ export class AnthropicAgentModel implements AgentModel {
             format: { type: "json_schema", schema: request.outputSchema },
           },
           system: [{ type: "text", text: request.system, cache_control: { type: "ephemeral" } }],
+          cache_control: { type: "ephemeral" },
           tools: request.tools.map((tool) => ({
             name: tool.name,
             description: tool.description,

@@ -1,6 +1,7 @@
 import type { AssistantOutcome } from "@/generated/prisma/enums";
 import { fillTemplate, type AssistantConfig, type AssistantMessages } from "@/lib/assistant-config";
 
+import { lateChangeReason, tooLateToChange } from "./change-policy";
 import { checkGroundedAnswer } from "./guard";
 import { classifyIntent } from "./rules-model";
 import { isUrgentHealthMessage, URGENT_HANDOFF_REASON, urgentNoticeDue } from "./safety";
@@ -45,7 +46,8 @@ export interface SlotOffer {
   procedureName: string;
 }
 
-export type PortResult = { ok: true } | { ok: false; reason: "conflict" | "unavailable" | "error" };
+/** `too_late`: remarcar/cancelar dentro da antecedência mínima — fica com a equipe. */
+export type PortResult = { ok: true } | { ok: false; reason: "conflict" | "unavailable" | "error" | "too_late" };
 
 export interface TurnPorts {
   searchKnowledge(text: string, intent?: string): Promise<KnowledgePassage[]>;
@@ -255,6 +257,15 @@ async function handoff(
   return turn.finish("HANDOFF");
 }
 
+/** Remarcar ou cancelar em cima da hora fica com a equipe (antecedência configurada pela clínica). */
+function lateChange(turn: Turn, ports: TurnPorts, kind: "reschedule" | "cancel"): Promise<TurnResult> {
+  const hours = turn.config.booking.changeNoticeHours;
+  turn.flags.add("late_change");
+  return handoff(turn, ports, lateChangeReason(kind, hours), {
+    prefix: `Como faltam menos de ${hours} horas para o seu horário, ${kind === "cancel" ? "o cancelamento" : "a remarcação"} é feito pela equipe.`,
+  });
+}
+
 /** Urgência de saúde: tarefa urgente para a equipe e, se for o caso, o aviso de segurança configurado. */
 async function urgentHandoff(turn: Turn, ports: TurnPorts, sendNotice: boolean): Promise<TurnResult> {
   turn.flags.add("urgent_health");
@@ -333,6 +344,9 @@ async function offerSlots(
   preference: SchedulePreference,
   reschedule?: AppointmentOption,
 ): Promise<TurnResult> {
+  if (reschedule && tooLateToChange(reschedule.startsAt, turn.input.now, turn.config.booking.changeNoticeHours)) {
+    return lateChange(turn, ports, "reschedule");
+  }
   const offer = await ports.findSlots({ preference, reschedule });
   if (!offer) {
     return handoff(turn, ports, reschedule ? "Quer remarcar um horário" : "Quer agendar um horário", {
@@ -391,6 +405,7 @@ async function executeSlot(turn: Turn, ports: TurnPorts): Promise<TurnResult> {
     return turn.finish(rescheduling ? "RESCHEDULED" : "BOOKED");
   }
 
+  if (result.reason === "too_late" && rescheduling) return lateChange(turn, ports, "reschedule");
   if (result.reason === "conflict") {
     turn.flags.add("booking_conflict");
     turn.say("Esse horário acabou de ser ocupado.");
@@ -447,7 +462,8 @@ async function startReschedule(turn: Turn, ports: TurnPorts, preference: Schedul
   return turn.finish("ASKED");
 }
 
-function askCancelConfirmation(turn: Turn, target: AppointmentOption): TurnResult {
+async function askCancelConfirmation(turn: Turn, ports: TurnPorts, target: AppointmentOption): Promise<TurnResult> {
+  if (tooLateToChange(target.startsAt, turn.input.now, turn.config.booking.changeNoticeHours)) return lateChange(turn, ports, "cancel");
   turn.state.target = target;
   turn.state.step = "confirm_cancel";
   turn.say(`Confirma o cancelamento do agendamento de ${target.label}? Responda SIM para cancelar ou NÃO para manter.`);
@@ -463,7 +479,7 @@ async function startCancel(turn: Turn, ports: TurnPorts): Promise<TurnResult> {
     return turn.finish("ANSWERED");
   }
   turn.state.flow = "cancelling";
-  if (upcoming.length === 1) return askCancelConfirmation(turn, upcoming[0]!);
+  if (upcoming.length === 1) return askCancelConfirmation(turn, ports, upcoming[0]!);
   turn.state.appointmentOptions = upcoming.slice(0, 5);
   turn.state.step = "choose_appointment";
   turn.say(`Qual agendamento você quer cancelar?\n${numbered(turn.state.appointmentOptions.map((item) => item.label))}\nResponda com o número.`);
@@ -474,6 +490,7 @@ async function executeCancel(turn: Turn, ports: TurnPorts): Promise<TurnResult> 
   const target = turn.state.target;
   if (!target) return notUnderstood(turn, ports);
   const result = await ports.cancelAppointment(target.id);
+  if (!result.ok && result.reason === "too_late") return lateChange(turn, ports, "cancel");
   if (!result.ok) {
     turn.flags.add("cancel_error");
     return handoff(turn, ports, "Falha ao cancelar pelo assistente", { prefix: "Não consegui concluir o cancelamento agora." });
@@ -621,7 +638,7 @@ async function handlePendingStep(turn: Turn, ports: TurnPorts): Promise<TurnResu
       if (!option) return null;
       const target = state.appointmentOptions[option - 1]!;
       state.appointmentOptions = [];
-      if (state.flow === "cancelling") return askCancelConfirmation(turn, target);
+      if (state.flow === "cancelling") return askCancelConfirmation(turn, ports, target);
       state.target = target;
       return offerSlots(turn, ports, parseSchedulePreference(text, input.today), target);
     }

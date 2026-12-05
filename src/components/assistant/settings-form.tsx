@@ -589,6 +589,15 @@ export function AssistantSettingsForm({
             <NumberField id="settings-min-notice" label="Antecedência mínima (h)" value={config.booking.minNoticeHours} min={0} max={168} onChange={(value) => updateBooking("minNoticeHours", value)} />
             <NumberField id="settings-days-ahead" label="Até quantos dias à frente" value={config.booking.maxDaysAhead} min={1} max={90} onChange={(value) => updateBooking("maxDaysAhead", value)} />
             <NumberField id="settings-max-options" label="Opções oferecidas" value={config.booking.maxOptions} min={2} max={6} onChange={(value) => updateBooking("maxOptions", value)} />
+            <NumberField
+              id="settings-change-notice"
+              label="Remarcar ou cancelar até (h antes)"
+              value={config.booking.changeNoticeHours}
+              min={0}
+              max={168}
+              onChange={(value) => updateBooking("changeNoticeHours", value)}
+              description="Mais perto do horário, o pedido vai para a equipe. 0 = sem limite."
+            />
           </div>
           <label className="flex items-center gap-3 text-sm text-foreground">
             <Switch checked={config.askReminderConsent} onCheckedChange={(checked) => update("askReminderConsent", checked)} />

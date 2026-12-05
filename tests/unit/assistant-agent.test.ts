@@ -685,6 +685,25 @@ describe("turno da IA generativa", () => {
     expect(result.memory).not.toContain("98888");
   });
 
+  it("cancelar em cima da hora: a IA não propõe, a equipe assume na hora", async () => {
+    const soon: AppointmentOption = { ...UPCOMING, startsAt: new Date(NOW.getTime() + 2 * 60 * 60_000).toISOString() };
+    const ports = crm({ contactKind: "patient", appointments: [soon] });
+    const model = new ScriptedAgentModel([
+      toolCall("propose_cancellation", { appointment_ref: "A1" }),
+      finalReply("Como faltam poucas horas para o seu horário, a equipe vai cuidar do cancelamento com você por aqui, tudo bem?", { intent: "cancel_appointment" }),
+    ]);
+    const result = await runAgentTurn(
+      input("preciso cancelar o de hoje", { contact: { ...input("").contact, kind: "patient" }, appointments: [soon] }),
+      ports,
+      testRuntime(model),
+    );
+    expect(lastToolResults(model)[0]!.content).toContain("transferido");
+    expect(result.outcome).toBe("HANDOFF");
+    expect(result.state.pendingAction).toBeNull();
+    expect(ports.cancellations).toEqual([]);
+    expect(ports.handoffs[0]!.reason).toContain("antecedência");
+  });
+
   it("telefone de mais de um paciente: agenda, presença e retornos ficam com a equipe", async () => {
     const ports = crm({ contactKind: "patient" });
     const model = new ScriptedAgentModel([
@@ -788,6 +807,8 @@ describe("provedor e infraestrutura", () => {
     expect(body.fallbacks).toBe("default");
     expect((body.tools as Array<{ strict: boolean }>)[0]!.strict).toBe(true);
     expect((body.system as Array<{ cache_control: unknown }>)[0]!.cache_control).toEqual({ type: "ephemeral" });
+    // Cache automático da conversa (avança a cada chamada do mesmo turno).
+    expect(body.cache_control).toEqual({ type: "ephemeral" });
 
     // Na chamada seguinte, o conteúdo do provedor (com o bloco de raciocínio) volta intacto.
     await model.complete({

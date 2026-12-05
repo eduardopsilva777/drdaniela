@@ -7,6 +7,7 @@ import { formatBRL } from "@/lib/money";
 import { logger } from "@/server/logger";
 import { maskSensitiveText } from "@/server/logging/redact";
 
+import { lateChangeReason, tooLateToChange } from "../change-policy";
 import type { PortResult, TurnPorts } from "../engine";
 import type { AppointmentOption, AssistantState, PendingAction, StoredSlot } from "../state";
 import { isAttendanceConfirmation, isExplicitConfirmation, normalizeText } from "../text";
@@ -73,6 +74,8 @@ export interface ToolboxContext {
   bookingEnabled: boolean;
   /** Validade de uma proposta pendente (horas). */
   pendingTtlHours: number;
+  /** Remarcar/cancelar com menos horas que isso fica com a equipe (0 = sem limite). */
+  changeNoticeHours: number;
   /** Notas da conversa no início do turno (resumo para a equipe em transferências). */
   memory: string | null;
 }
@@ -549,6 +552,7 @@ export class AgentToolbox {
     if (input.purpose === "reschedule") {
       target = this.appointmentByRef(input.appointment_ref);
       if (!target) return fail("Agendamento não encontrado. Use list_my_appointments e informe a referência A#.");
+      if (this.isLate(target)) return this.lateChange("reschedule");
     }
     const preference = {
       ...(input.date && isDateKey(input.date) && input.date >= this.context.today ? { date: input.date } : {}),
@@ -693,6 +697,7 @@ export class AgentToolbox {
   private async proposeReschedule(appointmentRef: string, slotRef: string): Promise<ToolOutcome> {
     const appointment = this.appointmentByRef(appointmentRef);
     if (!appointment) return fail("Agendamento não encontrado entre os do contato (use list_my_appointments).");
+    if (this.isLate(appointment)) return this.lateChange("reschedule");
     const slot = this.slotByRef(slotRef);
     if (!slot || slot.forAppointmentId !== appointment.id) {
       return fail("Horário inválido: consulte check_availability(purpose='reschedule') para este agendamento e use uma referência S# devolvida.");
@@ -710,6 +715,7 @@ export class AgentToolbox {
   private async proposeCancellation(appointmentRef: string): Promise<ToolOutcome> {
     const appointment = this.appointmentByRef(appointmentRef);
     if (!appointment) return fail("Agendamento não encontrado entre os do contato (use list_my_appointments).");
+    if (this.isLate(appointment)) return this.lateChange("cancel");
     const pending = this.pendingFor("cancel", { appointment });
     this.state.pendingAction = pending;
     this.done.proposed = pending;
@@ -768,12 +774,28 @@ export class AgentToolbox {
             : `${pending.procedureName ?? "Atendimento"} em ${pending.slot!.label}`,
       });
     }
+    if (result.reason === "too_late") return this.lateChange(pending.type === "cancel" ? "cancel" : "reschedule");
     if (result.reason === "conflict") {
       this.state.offeredSlots = [];
       return ok({ status: "horario_indisponivel", instrucao: "O horário acabou de ser ocupado. Consulte check_availability de novo e ofereça outras opções." });
     }
     this.done.executionError = `${pending.type}_failed`;
     return ok({ status: "falhou", instrucao: "Não foi possível concluir. Avise que a equipe vai continuar o atendimento (o sistema já encaminhou)." });
+  }
+
+  private isLate(appointment: AppointmentOption): boolean {
+    return tooLateToChange(appointment.startsAt, this.context.now, this.context.changeNoticeHours);
+  }
+
+  /** Remarcar ou cancelar em cima da hora: a equipe assume na hora (antecedência definida pela clínica). */
+  private async lateChange(kind: "reschedule" | "cancel"): Promise<ToolOutcome> {
+    const hours = this.context.changeNoticeHours;
+    this.state.offeredSlots = [];
+    await this.requestHuman(lateChangeReason(kind, hours), false);
+    return ok({
+      status: "transferido",
+      instrucao: `Faltam menos de ${hours} horas para este horário: ${kind === "cancel" ? "o cancelamento" : "a remarcação"} em cima da hora é feito pela equipe, que já foi avisada. Explique isso ao contato com naturalidade, sem prometer o resultado nem fazer novas perguntas.`,
+    });
   }
 
   private async confirmAttendance(appointmentRef: string): Promise<ToolOutcome> {

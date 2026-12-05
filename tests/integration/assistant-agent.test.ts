@@ -18,7 +18,7 @@ import { completeTask } from "@/server/services/tasks";
 import { recordInboundMessage } from "@/server/services/whatsapp";
 import type { WhatsAppProvider } from "@/server/whatsapp/types";
 
-import { finalReply, ScriptedAgentModel, testRuntime, toolCall } from "../support/scripted-agent-model";
+import { finalReply, lastToolResults, ScriptedAgentModel, testRuntime, toolCall } from "../support/scripted-agent-model";
 
 import { CLOCK, createTeam, createTestDb, createTestPatient, createTestProcedure, NOW, resetDatabase, testEncryptionKey, TZ, uniquePhone } from "./helpers";
 
@@ -253,6 +253,34 @@ describe("IA conversacional ponta a ponta", () => {
     expect(context).not.toContain("Clara");
     expect(context).not.toContain("05/11");
     expect(context).toContain("não dá para saber quem está escrevendo");
+  });
+
+  it("cancelamento proposto com folga e confirmado já em cima da hora: o servidor recusa e a equipe assume", async () => {
+    const { team, evaluation } = await setupClinic();
+    const patient = await createTestPatient(db, { fullName: "Marina Demo" });
+    // 25 h depois de agora: dá para propor; duas horas depois, a confirmação cai dentro das 24 h.
+    const startsAt = new Date(at(0).getTime() + 25 * 60 * 60_000);
+    const appointment = await db.appointment.create({
+      data: { patientId: patient.id, professionalId: team.professional.id, procedureId: evaluation.id, startsAt, endsAt: new Date(startsAt.getTime() + 60 * 60_000) },
+    });
+
+    const provider = new RecordingProvider();
+    const model = new ScriptedAgentModel([
+      toolCall("propose_cancellation", { appointment_ref: "A1" }),
+      finalReply("Posso cancelar seu horário de amanhã? Me confirma, por favor.", { intent: "cancel_appointment" }),
+    ]);
+    const { conversationId } = await receive(patient.phone, "quero cancelar meu horário", at(0));
+    await processAssistantQueue(db, dependencies(provider, model), { now: at(1) });
+
+    model.then(toolCall("confirm_pending_action"), finalReply("Como já está perto do horário, a equipe vai cuidar disso com você por aqui.", { intent: "cancel_appointment" }));
+    await receive(patient.phone, "sim, pode cancelar", at(120));
+    await processAssistantQueue(db, dependencies(provider, model), { now: at(121) });
+
+    expect(lastToolResults(model)[0]!.content).toContain("transferido");
+    expect(await db.appointment.findUniqueOrThrow({ where: { id: appointment.id } })).toMatchObject({ status: "SCHEDULED" });
+    const conversation = await db.whatsAppConversation.findUniqueOrThrow({ where: { id: conversationId } });
+    expect(conversation.mode).toBe("HUMAN");
+    expect(conversation.handoffReason).toContain("antecedência");
   });
 
   it("notas da conversa ficam cifradas no banco e voltam no próximo turno", async () => {

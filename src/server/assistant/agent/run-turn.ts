@@ -282,6 +282,7 @@ export async function runAgentTurn(input: AgentTurnInput, ports: AgentPorts, run
       shareCatalogPrices: config.agent.shareCatalogPrices,
       bookingEnabled: Boolean(input.bookingProcedure),
       pendingTtlHours: config.limits.stateTtlHours,
+      changeNoticeHours: config.booking.changeNoticeHours,
       memory: input.memory,
     },
     ports,

@@ -22,6 +22,7 @@ import { failedTurnUsage, runAgentTurn, type AgentTurnResult } from "@/server/as
 import type { AgentPorts, ReturnOption, ReturnResponse } from "@/server/assistant/agent/tools";
 import { costMicros, type AgentRuntime, type AgentUsage } from "@/server/assistant/agent/types";
 import { computeAvailableSlots, formatSlotLabel } from "@/server/assistant/availability";
+import { tooLateToChange } from "@/server/assistant/change-policy";
 import { runTurn, type ContactContext, type PortResult, type TurnResult } from "@/server/assistant/engine";
 import { RulesAssistantModel } from "@/server/assistant/rules-model";
 import { splitConversation } from "@/server/assistant/conversation-window";
@@ -887,6 +888,7 @@ function toAppointmentOption(
     time,
     professionalId: appointment.professionalId,
     durationMinutes: Math.round((appointment.endsAt.getTime() - appointment.startsAt.getTime()) / 60_000),
+    startsAt: appointment.startsAt.toISOString(),
   };
 }
 
@@ -1303,6 +1305,8 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
         select: { id: true },
       });
       if (alreadyBooked) return { ok: true };
+      // A clínica pode ter desligado o agendamento entre a proposta e o "sim".
+      if (!config.booking.enabled) return { ok: false, reason: "unavailable" };
       if (startsAt.getTime() < now.getTime() + config.booking.minNoticeHours * 60 * 60_000) {
         return { ok: false, reason: "conflict" };
       }
@@ -1339,6 +1343,9 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
       if (existing && ["SCHEDULED", "CONFIRMED"].includes(existing.status) && existing.startsAt.getTime() === new Date(slot.startsAt).getTime()) {
         return { ok: true };
       }
+      if (!config.booking.enabled) return { ok: false, reason: "unavailable" };
+      // Última trava: entre a proposta e a confirmação o horário pode ter ficado perto demais.
+      if (existing && tooLateToChange(existing.startsAt, now, config.booking.changeNoticeHours)) return { ok: false, reason: "too_late" };
       if (!(await ownsAppointment(appointmentId))) return { ok: false, reason: "error" };
       try {
         await rescheduleAppointment(
@@ -1361,7 +1368,9 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
     },
 
     async cancelAppointment(appointmentId) {
-      if ((await ownerAppointment(appointmentId))?.status === "CANCELLED") return { ok: true };
+      const existing = await ownerAppointment(appointmentId);
+      if (existing?.status === "CANCELLED") return { ok: true };
+      if (existing && tooLateToChange(existing.startsAt, now, config.booking.changeNoticeHours)) return { ok: false, reason: "too_late" };
       if (!(await ownsAppointment(appointmentId))) return { ok: false, reason: "error" };
       try {
         await changeAppointmentStatus(
