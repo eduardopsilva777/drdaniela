@@ -361,7 +361,7 @@ async function OverviewTab({ filters }: { filters: AssistantFilters }) {
         </dl>
       </section>
 
-      {engine.provider === "anthropic" ? <AiUsageSection periodDays={overview.periodDays} /> : null}
+      {engine.provider === "anthropic" || engine.provider === "workers_ai" ? <AiUsageSection periodDays={overview.periodDays} /> : null}
 
       <section aria-labelledby="metrics-returns" className="space-y-3">
         <h2 id="metrics-returns" className="text-sm font-semibold text-foreground">
@@ -610,6 +610,7 @@ async function SettingsTab({ user }: { user: SessionUser }) {
 
 function settingsEngineOf(env: ReturnType<typeof getServerEnv>): "agent" | "guided" | "rules" | "disabled" {
   if (env.AI_PROVIDER === "anthropic") return env.AI_ENGINE;
+  if (env.AI_PROVIDER === "workers_ai") return "agent";
   return env.AI_PROVIDER;
 }
 

@@ -192,7 +192,7 @@ export function AssistantSettingsForm({
   const agentActive = engine === "agent";
   const engineNote = agentActive
     ? null
-    : "A IA conversacional não está ativa neste servidor (AI_PROVIDER=anthropic e AI_ENGINE=agent). Estas configurações ficam salvas e passam a valer quando ela for ativada.";
+    : "A IA conversacional não está ativa neste servidor (AI_PROVIDER=anthropic ou workers_ai, com AI_ENGINE=agent). Estas configurações ficam salvas e passam a valer quando ela for ativada.";
 
   function updateHours(day: number, index: number, part: "start" | "end", value: string) {
     setConfig((current) => {

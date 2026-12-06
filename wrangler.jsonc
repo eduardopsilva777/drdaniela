@@ -25,6 +25,11 @@
 			"service": "clinni"
 		}
 	],
+	// IA da própria Cloudflare (Workers AI) para o assistente do WhatsApp.
+	// O uso entra na conta da Cloudflare (cota grátis diária em "neurons").
+	"ai": {
+		"binding": "AI"
+	},
 	"images": {
 		// Enable image optimization
 		// see https://opennext.js.org/cloudflare/howtos/image
@@ -54,6 +59,8 @@
 		"APP_URL": "https://clinni.eduardopereira-dev1.workers.dev",
 		"APP_TIMEZONE": "America/Sao_Paulo",
 		"WHATSAPP_PROVIDER": "disabled",
-		"AI_PROVIDER": "disabled"
+		"AI_PROVIDER": "workers_ai",
+		"AI_ENGINE": "agent",
+		"WORKERS_AI_MODEL": "@cf/openai/gpt-oss-120b"
 	}
 }

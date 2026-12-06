@@ -104,8 +104,10 @@ export const serverEnvSchema = z
      * disabled:  o assistente não responde (atendimento só pela equipe) — padrão em produção.
      * rules:     motor por regras, sem IA generativa: responde só com textos aprovados — padrão fora de produção.
      * anthropic: IA generativa (Claude). Ver AI_ENGINE.
+     * workers_ai: IA generativa da própria Cloudflare (recurso AI do Worker, sem chave
+     *            de terceiros). Só com AI_ENGINE=agent. Modelo em WORKERS_AI_MODEL.
      */
-    AI_PROVIDER: z.enum(["disabled", "rules", "anthropic"]).optional(),
+    AI_PROVIDER: z.enum(["disabled", "rules", "anthropic", "workers_ai"]).optional(),
     /**
      * Com AI_PROVIDER=anthropic:
      * agent:  conversa gerada pela IA a cada mensagem, com ferramentas do CRM executadas e validadas pelo servidor (padrão).
@@ -132,6 +134,11 @@ export const serverEnvSchema = z
       .regex(/^claude-[a-z0-9.-]+$/, { error: "identificador de modelo inválido (ex.: claude-opus-5-5)" })
       .default("claude-opus-5-5"),
     AI_EFFORT: z.enum(["low", "medium", "high"]).default("medium"),
+    /** Modelo do catálogo Workers AI (com uso de ferramentas), com AI_PROVIDER=workers_ai. */
+    WORKERS_AI_MODEL: z
+      .string()
+      .regex(/^@(cf|hf)\/[a-z0-9._-]+\/[a-z0-9._-]+$/i, { error: "identificador de modelo inválido (ex.: @cf/openai/gpt-oss-120b)" })
+      .default("@cf/openai/gpt-oss-120b"),
     AI_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(120_000).default(30_000),
   })
   .transform((env) => ({
@@ -166,6 +173,9 @@ export const serverEnvSchema = z
     }
     if (env.AI_PROVIDER === "anthropic" && !env.ANTHROPIC_API_KEY) {
       context.addIssue({ code: "custom", path: ["ANTHROPIC_API_KEY"], message: "obrigatória com AI_PROVIDER=anthropic" });
+    }
+    if (env.AI_PROVIDER === "workers_ai" && env.AI_ENGINE !== "agent") {
+      context.addIssue({ code: "custom", path: ["AI_ENGINE"], message: "com AI_PROVIDER=workers_ai, use AI_ENGINE=agent" });
     }
     if (env.WHATSAPP_PROVIDER === "cloud_api" && env.CLINNI_BASE_DOMAIN) {
       // As credenciais da Meta ainda são uma só por instalação: todas as
@@ -235,6 +245,11 @@ export function productionConfigWarnings(env: ServerEnv): string[] {
   if (env.AI_PROVIDER === "anthropic") {
     warnings.push(
       "AI_PROVIDER=anthropic — trechos mascarados das conversas são enviados à Anthropic: confirme contrato e base legal (LGPD art. 33) antes de atender pacientes.",
+    );
+  }
+  if (env.AI_PROVIDER === "workers_ai") {
+    warnings.push(
+      "AI_PROVIDER=workers_ai — trechos mascarados das conversas são processados pela IA da Cloudflare (pode ser fora do Brasil): confirme contrato e base legal (LGPD art. 33) antes de atender pacientes.",
     );
   }
   return warnings;

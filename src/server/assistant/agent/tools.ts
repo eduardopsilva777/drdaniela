@@ -202,24 +202,25 @@ const TOOL_DEFINITIONS = {
   },
   propose_booking: {
     description:
-      "Prepara o agendamento de um horário oferecido (S#). NÃO agenda: depois disso, pergunte ao contato se pode confirmar. Exige o contato cadastrado (register_lead). return_ref: retorno previsto (R#) que esta consulta atende, se for o caso.",
+      "Prepara o agendamento de um horário oferecido (S#) que o contato escolheu. NÃO agenda: chame na mesma resposta em que pergunta ao contato se pode confirmar. Exige o contato cadastrado (register_lead). return_ref: retorno previsto (R#) que esta consulta atende, se for o caso.",
     schema: objectSchema({ slot_ref: ref("S", "Horário escolhido"), return_ref: ref("R", "Retorno previsto atendido; vazio se não for o caso") }),
     input: z.object({ slot_ref: z.string().max(4), return_ref: z.string().max(4) }).strict(),
   },
   propose_reschedule: {
     description:
-      "Prepara a remarcação de um agendamento do contato (A#) para um horário (S#) obtido com check_availability(purpose='reschedule'). NÃO remarca: pergunte ao contato se pode confirmar.",
+      "Prepara a remarcação de um agendamento do contato (A#) para um horário (S#) obtido com check_availability(purpose='reschedule'). NÃO remarca: chame na mesma resposta em que pergunta ao contato se pode confirmar.",
     schema: objectSchema({ appointment_ref: ref("A", "Agendamento a remarcar"), slot_ref: ref("S", "Novo horário") }),
     input: z.object({ appointment_ref: z.string().max(4), slot_ref: z.string().max(4) }).strict(),
   },
   propose_cancellation: {
-    description: "Prepara o cancelamento de um agendamento do contato (A#). NÃO cancela: pergunte ao contato se confirma o cancelamento.",
+    description:
+      "Prepara o cancelamento de um agendamento do contato (A#). Chame assim que o contato pedir para cancelar, na mesma resposta em que pergunta se ele confirma: perguntar sem ter chamado esta ferramenta não vale como proposta. NÃO cancela.",
     schema: objectSchema({ appointment_ref: ref("A", "Agendamento a cancelar") }),
     input: z.object({ appointment_ref: z.string().max(4) }).strict(),
   },
   confirm_pending_action: {
     description:
-      "Executa a ação pendente (agendar, remarcar ou cancelar) SOMENTE quando o contato acabou de confirmar explicitamente, na mensagem atual, a proposta enviada antes. O servidor confere a confirmação; se recusar, pergunte de novo de forma clara.",
+      "Executa a ação pendente (agendar, remarcar ou cancelar) SOMENTE quando o contato acabou de confirmar explicitamente, na mensagem atual, a proposta enviada antes. Nunca na mesma resposta em que você chamou propose_*. O servidor confere a confirmação; se recusar, não insista: pergunte de novo ao contato de forma clara.",
     schema: objectSchema({}),
     input: z.object({}).strict(),
   },

@@ -6,7 +6,8 @@ import type { AutomationDependencies } from "@/server/services/automation";
 import { getWhatsAppProvider } from "@/server/whatsapp/provider";
 
 import { AnthropicAgentModel } from "./agent/anthropic";
-import { createConcurrencyLimiter, type AgentRuntime } from "./agent/types";
+import { createConcurrencyLimiter, type AgentModel, type AgentRuntime, type ModelPricing } from "./agent/types";
+import { WorkersAiAgentModel, workersAiPricing } from "./agent/workers-ai";
 import { AnthropicAssistantModel } from "./anthropic-model";
 import { RulesAssistantModel } from "./rules-model";
 import type { AssistantModel } from "./types";
@@ -36,22 +37,35 @@ export function getAssistantModel(): AssistantModel | null {
   return cachedModel.model;
 }
 
-/** IA generativa com ferramentas do CRM (AI_PROVIDER=anthropic e AI_ENGINE=agent). */
+/**
+ * IA generativa com ferramentas do CRM: AI_ENGINE=agent com AI_PROVIDER=anthropic
+ * (Claude) ou workers_ai (modelo da própria Cloudflare).
+ */
 export function createAgentRuntime(env: ServerEnv): AgentRuntime | null {
-  if (env.AI_PROVIDER !== "anthropic" || env.AI_ENGINE !== "agent") return null;
-  return {
-    model: new AnthropicAgentModel({
+  if (env.AI_ENGINE !== "agent") return null;
+  let model: AgentModel;
+  let pricing: ModelPricing = {
+    inputPerMTok: env.AI_PRICE_INPUT_PER_MTOK,
+    outputPerMTok: env.AI_PRICE_OUTPUT_PER_MTOK,
+    cacheReadPerMTok: env.AI_PRICE_CACHE_READ_PER_MTOK,
+    cacheWritePerMTok: env.AI_PRICE_CACHE_WRITE_PER_MTOK,
+  };
+  if (env.AI_PROVIDER === "anthropic") {
+    model = new AnthropicAgentModel({
       apiKey: env.ANTHROPIC_API_KEY,
       model: env.ANTHROPIC_MODEL,
       effort: env.AI_EFFORT,
       turnTimeoutMs: env.AI_TURN_TIMEOUT_MS,
-    }),
-    pricing: {
-      inputPerMTok: env.AI_PRICE_INPUT_PER_MTOK,
-      outputPerMTok: env.AI_PRICE_OUTPUT_PER_MTOK,
-      cacheReadPerMTok: env.AI_PRICE_CACHE_READ_PER_MTOK,
-      cacheWritePerMTok: env.AI_PRICE_CACHE_WRITE_PER_MTOK,
-    },
+    });
+  } else if (env.AI_PROVIDER === "workers_ai") {
+    model = new WorkersAiAgentModel({ model: env.WORKERS_AI_MODEL, turnTimeoutMs: env.AI_TURN_TIMEOUT_MS });
+    pricing = workersAiPricing(env.WORKERS_AI_MODEL) ?? pricing;
+  } else {
+    return null;
+  }
+  return {
+    model,
+    pricing,
     maxOutputTokens: env.AI_MAX_OUTPUT_TOKENS,
     callTimeoutMs: env.AI_TIMEOUT_MS,
     turnTimeoutMs: env.AI_TURN_TIMEOUT_MS,
@@ -94,6 +108,14 @@ export function getAssistantEngineStatus(): AssistantEngineStatus {
               "Claude interpreta as mensagens e redige respostas só com a base aprovada; o roteiro e os textos são os configurados. Trechos mascarados das conversas são enviados à Anthropic.",
             model: env.ANTHROPIC_MODEL,
           };
+    case "workers_ai":
+      return {
+        provider: "workers_ai",
+        title: "IA conversacional (Cloudflare)",
+        description:
+          "Cada resposta é gerada por um modelo de IA que roda na própria Cloudflare, onde o sistema está hospedado, a partir da personalidade configurada, do contexto do contato e da base aprovada; ações no CRM passam por ferramentas validadas pelo servidor. Trechos mascarados das conversas são processados pela Cloudflare.",
+        model: env.WORKERS_AI_MODEL,
+      };
     case "rules":
       return {
         provider: "rules",
