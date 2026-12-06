@@ -3,6 +3,7 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { hasPermission } from "@/lib/auth/permissions";
 import { dateKeyToDbDate } from "@/lib/datetime";
+import { phoneVariants } from "@/lib/phone";
 import type { InteractionInput } from "@/lib/validation/leads";
 import type { PatientInput, PatientNoteInput } from "@/lib/validation/patients";
 import { recordAudit } from "@/server/audit";
@@ -13,6 +14,7 @@ import { DomainError, NotFoundError } from "@/server/errors";
 
 import { recordStaffConsentChange } from "./consent";
 import { assertPermission, auditContext, type Actor } from "./context";
+import { relinkConversationsAfterPhoneChange } from "./conversation-links";
 import { resolveOccurredAt, type ServiceClock } from "./leads";
 
 /** Consentimentos de mensagens com histórico próprio (consent_events). */
@@ -33,7 +35,7 @@ const CONSENTS = [
 async function assertPhoneForPatient(db: DbExecutor, phone: string, allowDuplicate: boolean, excludeId?: string) {
   if (allowDuplicate) return;
   const other = await db.patient.findFirst({
-    where: { phone, ...(excludeId ? { id: { not: excludeId } } : {}) },
+    where: { phone: { in: phoneVariants(phone) }, ...(excludeId ? { id: { not: excludeId } } : {}) },
     select: { id: true, fullName: true },
   });
   if (other) {
@@ -127,7 +129,17 @@ export async function updatePatient(
 
   return db.$transaction(async (tx) => {
     const patient = await tx.patient.update({ where: { id: patientId }, data });
-    await recordAudit(tx, { ...auditContext(actor), action: "patient.update", entityType: "patient", entityId: patientId });
+    const phoneChanged = current.phone !== patient.phone;
+    const conversationsUnlinked = phoneChanged
+      ? await relinkConversationsAfterPhoneChange(tx, { patientId }, patient.phone, { linkNew: patient.isActive })
+      : 0;
+    await recordAudit(tx, {
+      ...auditContext(actor),
+      action: "patient.update",
+      entityType: "patient",
+      entityId: patientId,
+      ...(phoneChanged ? { metadata: { fields: "phone", conversationsUnlinked } } : {}),
+    });
     for (const consent of consentChanges) {
       await recordAudit(tx, {
         ...auditContext(actor),

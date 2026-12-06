@@ -6,6 +6,8 @@
  * Criar conta:
  *   npm run user:create -- --email maria@clinica.com.br --name "Maria Souza" --role RECEPTION
  *
+ * Com várias clínicas, informe a clínica: --clinic bellavita
+ *
  * Redefinir senha (encerra todas as sessões abertas da pessoa):
  *   npm run user:reset-password -- --email maria@clinica.com.br
  *
@@ -21,7 +23,7 @@ import { emailSchema, newPasswordSchema } from "../src/lib/validation/auth";
 import { recordAudit } from "../src/server/audit";
 import { hashPassword } from "../src/server/auth/password";
 import { invalidateUserSessions } from "../src/server/auth/session-store";
-import { createPrismaClient } from "../src/server/db/prisma";
+import { openScriptDb } from "./lib/clinic-db";
 
 loadEnvConfig(process.cwd(), process.env.NODE_ENV !== "production", {
   info: () => {},
@@ -92,6 +94,7 @@ async function main() {
       email: { type: "string" },
       name: { type: "string" },
       role: { type: "string" },
+      clinic: { type: "string" },
     },
     strict: true,
   });
@@ -99,9 +102,8 @@ async function main() {
   const email = emailSchema.safeParse(values.email ?? "");
   if (!email.success) fail("Informe um e-mail válido com --email.");
 
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) fail("DATABASE_URL não definida.");
-  const db = createPrismaClient(databaseUrl);
+  const { db, label } = await openScriptDb(values.clinic).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
+  console.log(`Clínica: ${label}`);
 
   try {
     if (command === "create") {

@@ -18,9 +18,9 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { useAction } from "@/hooks/use-action";
-import { useResetOnHide } from "@/hooks/use-reset-on-hide";
+import { useDialogAction } from "@/hooks/use-dialog-action";
 import { firstFieldError } from "@/lib/action-result";
+import { formatDays } from "@/lib/format";
 import { RETURN_KIND_LABELS } from "@/lib/labels";
 import {
   applyProtocolAction,
@@ -40,12 +40,6 @@ export interface CareProtocolOption {
   stepsSummary: string;
 }
 
-function useDialogState() {
-  const [open, setOpen] = useState(false);
-  useResetOnHide(() => setOpen(false));
-  return [open, setOpen] as const;
-}
-
 // -----------------------------------------------------------------------------
 // Procedimento realizado
 // -----------------------------------------------------------------------------
@@ -63,25 +57,15 @@ export function ProcedureRecordDialog({
   todayKey: string;
   trigger: ReactNode;
 }) {
-  const [open, setOpen] = useDialogState();
   const [procedureId, setProcedureId] = useState("");
-  const { run, pending, fieldErrors, reset } = useAction(createProcedureRecordAction.bind(null, patientId), {
-    onSuccess: () => setOpen(false),
+  const { open, setOpen, run, pending, fieldErrors } = useDialogAction(createProcedureRecordAction.bind(null, patientId), {
+    onClose: () => setProcedureId(""),
   });
   const error = (field: string) => firstFieldError(fieldErrors, field);
   const suggested = procedures.find((item) => item.value === procedureId)?.suggestedReturnDays ?? null;
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) {
-          reset();
-          setProcedureId("");
-        }
-      }}
-    >
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
@@ -118,7 +102,13 @@ export function ProcedureRecordDialog({
             </FormField>
           </div>
           <FormField label="Profissional" htmlFor="record-professional" optional error={error("professionalId")}>
-            <FormSelect id="record-professional" name="professionalId" options={professionals} emptyLabel="Não informado" />
+            <FormSelect
+              id="record-professional"
+              name="professionalId"
+              options={professionals}
+              emptyLabel="Não informado"
+              invalid={Boolean(error("professionalId"))}
+            />
           </FormField>
           <FormField
             label="Observações administrativas"
@@ -133,7 +123,7 @@ export function ProcedureRecordDialog({
             <label className="flex items-start gap-3 rounded-xl border border-border p-3 text-sm">
               <Checkbox name="createReturn" defaultChecked className="mt-0.5" />
               <span>
-                Programar retorno em {suggested} dias
+                Programar retorno em {formatDays(suggested)}
                 <span className="block text-xs text-muted-foreground">Intervalo definido pela profissional no cadastro do procedimento.</span>
               </span>
             </label>
@@ -169,25 +159,15 @@ export function ApplyProtocolDialog({
   todayKey: string;
   trigger: ReactNode;
 }) {
-  const [open, setOpen] = useDialogState();
   const [protocolId, setProtocolId] = useState("");
-  const { run, pending, fieldErrors, reset } = useAction(applyProtocolAction.bind(null, patientId), {
-    onSuccess: () => setOpen(false),
+  const { open, setOpen, run, pending, fieldErrors } = useDialogAction(applyProtocolAction.bind(null, patientId), {
+    onClose: () => setProtocolId(""),
   });
   const error = (field: string) => firstFieldError(fieldErrors, field);
   const chosen = protocols.find((item) => item.id === protocolId);
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) {
-          reset();
-          setProtocolId("");
-        }
-      }}
-    >
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
@@ -276,20 +256,11 @@ export function ReturnCreateDialog({
   todayKey: string;
   trigger: ReactNode;
 }) {
-  const [open, setOpen] = useDialogState();
-  const { run, pending, fieldErrors, reset } = useAction(createReturnAction.bind(null, patientId), {
-    onSuccess: () => setOpen(false),
-  });
+  const { open, setOpen, run, pending, fieldErrors } = useDialogAction(createReturnAction.bind(null, patientId));
   const error = (field: string) => firstFieldError(fieldErrors, field);
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) reset();
-      }}
-    >
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
@@ -308,15 +279,21 @@ export function ReturnCreateDialog({
             <Input {...fieldAria("return-title", error("title"))} name="title" maxLength={120} placeholder="Ex.: Retorno de avaliação" />
           </FormField>
           <div className="grid gap-4 sm:grid-cols-2">
-            <FormField label="Tipo" htmlFor="return-kind">
-              <FormSelect id="return-kind" name="kind" defaultValue="REVIEW" options={RETURN_KIND_OPTIONS} />
+            <FormField label="Tipo" htmlFor="return-kind" error={error("kind")}>
+              <FormSelect id="return-kind" name="kind" defaultValue="REVIEW" options={RETURN_KIND_OPTIONS} invalid={Boolean(error("kind"))} />
             </FormField>
             <FormField label="Data prevista" htmlFor="return-due" error={error("dueDate")}>
               <Input {...fieldAria("return-due", error("dueDate"))} name="dueDate" type="date" min={todayKey} />
             </FormField>
           </div>
-          <FormField label="Procedimento" htmlFor="return-procedure" optional>
-            <FormSelect id="return-procedure" name="procedureId" options={procedures} emptyLabel="Nenhum específico" />
+          <FormField label="Procedimento" htmlFor="return-procedure" optional error={error("procedureId")}>
+            <FormSelect
+              id="return-procedure"
+              name="procedureId"
+              options={procedures}
+              emptyLabel="Nenhum específico"
+              invalid={Boolean(error("procedureId"))}
+            />
           </FormField>
           <FormField label="Observações administrativas" htmlFor="return-notes" optional error={error("notes")}>
             <Textarea {...fieldAria("return-notes", error("notes"))} name="notes" rows={2} maxLength={500} />
@@ -340,16 +317,10 @@ export function ReturnCreateDialog({
 // -----------------------------------------------------------------------------
 
 export function CancelProtocolButton({ patientProtocolId, name }: { patientProtocolId: string; name: string }) {
-  const [open, setOpen] = useDialogState();
   const [reason, setReason] = useState("");
-  const { run, pending, fieldErrors, reset } = useAction(
+  const { open, setOpen, run, pending, fieldErrors } = useDialogAction(
     (value: string) => cancelPatientProtocolAction(patientProtocolId, value),
-    {
-      onSuccess: () => {
-        setOpen(false);
-        setReason("");
-      },
-    },
+    { onClose: () => setReason("") },
   );
   const error = firstFieldError(fieldErrors, "reason");
 
@@ -360,10 +331,7 @@ export function CancelProtocolButton({ patientProtocolId, name }: { patientProto
       </Button>
       <ConfirmDialog
         open={open}
-        onOpenChange={(next) => {
-          setOpen(next);
-          if (!next) reset();
-        }}
+        onOpenChange={setOpen}
         destructive
         pending={pending}
         title={`Cancelar ${name}?`}

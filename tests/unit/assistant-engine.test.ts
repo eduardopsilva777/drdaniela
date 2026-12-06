@@ -144,6 +144,32 @@ describe("descadastro e atendimento humano", () => {
     expect(calls.handoff).toBeUndefined();
   });
 
+  it("urgência de saúde com a equipe atendendo: tarefa urgente sempre, aviso de segurança no máximo a cada 6 horas", async () => {
+    const { ports, calls } = makePorts();
+    const [first, second] = await converse(
+      ["fiz preenchimento ontem e a pele ficou branca e fria", "estou com falta de ar agora"],
+      { ports, mode: "HUMAN" },
+    );
+    expect(first).toMatchObject({ outcome: "HANDOFF", reply: DEFAULT_ASSISTANT_CONFIG.messages.urgentHealth });
+    expect(first!.flags).toEqual(expect.arrayContaining(["urgent_health", "human_mode"]));
+    expect(first!.state.urgentNoticeAt).toBe(NOW.toISOString());
+    // Segunda mensagem urgente logo depois: a equipe é acionada de novo, sem repetir o texto.
+    expect(second).toMatchObject({ outcome: "SILENT", reply: null });
+    expect(calls.handoff).toEqual([
+      ["Possível urgência de saúde relatada pelo contato", { urgent: true }],
+      ["Possível urgência de saúde relatada pelo contato", { urgent: true }],
+    ]);
+  });
+
+  it("urgência passa à frente de uma etapa pendente (confirmação de horário)", async () => {
+    const { ports, calls } = makePorts();
+    const state: AssistantState = { ...initialAssistantState(), flow: "booking", step: "confirm_slot", selectedSlot: SLOTS[0]! };
+    const [result] = await converse(["sim, mas to com a garganta fechando depois do botox"], { ports, state });
+    expect(result).toMatchObject({ outcome: "HANDOFF", reply: DEFAULT_ASSISTANT_CONFIG.messages.urgentHealth });
+    expect(result!.state.step).toBeNull();
+    expect(calls.book).toBeUndefined();
+  });
+
   it("VOLTAR reativa as mensagens", async () => {
     const { ports, calls } = makePorts();
     const [result] = await converse(["voltar"], { ports });
@@ -178,10 +204,10 @@ describe("respostas com a base aprovada", () => {
     const [result] = await converse(["quanto custa a avaliação?"]);
     expect(result!.outcome).toBe("ANSWERED");
     expect(result!.sourceIds).toEqual([PASSAGES[0]!.id]);
-    expect(result!.reply).toMatch(/^Olá! Eu sou Assistente virtual, assistente virtual da Clínica Dra\. Daniela Zilioli\./);
+    expect(result!.reply).toMatch(/^Olá! Eu sou Assistente virtual, assistente virtual da Clínica./);
     expect(result!.reply).toContain("R$ 150,00");
     expect(result!.reply).toContain(DEFAULT_ASSISTANT_CONFIG.messages.askName);
-    expect(result!.reply).not.toMatch(/sou a Dra|Daniela aqui/i);
+    expect(result!.reply).not.toMatch(/sou a Dra|Paula aqui/i);
   });
 
   it("sem resposta aprovada admite que não sabe, registra a pendência e oferece a equipe", async () => {
@@ -330,5 +356,36 @@ describe("agendamento com confirmação explícita", () => {
     expect(confirmed!.outcome).toBe("APPOINTMENT_CANCELLED");
     expect(confirmed!.reply).toContain("sexta-feira, 06/11 às 15:00");
     expect(calls.cancelAppointment).toEqual([[UPCOMING.id]]);
+  });
+
+  it("em cima da hora (dentro da antecedência configurada), remarcar ou cancelar vai para a equipe", async () => {
+    const soon: AppointmentOption = { ...UPCOMING, startsAt: new Date(NOW.getTime() + 3 * 60 * 60_000).toISOString() };
+    for (const text of ["quero cancelar minha consulta", "preciso remarcar minha consulta"]) {
+      const { ports, calls } = makePorts({ listUpcomingAppointments: async () => [soon] });
+      const [result] = await converse([text], { ports, contact: PATIENT });
+      expect(result!.outcome).toBe("HANDOFF");
+      expect(result!.flags).toContain("late_change");
+      expect(result!.reply).toContain("menos de 24 horas");
+      expect(calls.cancelAppointment).toBeUndefined();
+      expect(calls.findSlots).toBeUndefined();
+      expect(String(calls.handoff?.[0]?.[0])).toContain("antecedência");
+    }
+
+    // Sem limite (0): segue o fluxo normal.
+    const config = { ...DEFAULT_ASSISTANT_CONFIG, booking: { ...DEFAULT_ASSISTANT_CONFIG.booking, changeNoticeHours: 0 } };
+    const { ports } = makePorts({ listUpcomingAppointments: async () => [soon] });
+    const [free] = await converse(["quero cancelar minha consulta"], { ports, contact: PATIENT, config });
+    expect(free!.outcome).toBe("AWAITING_CONFIRMATION");
+  });
+
+  it("horário ficou perto demais entre a pergunta e o SIM: o servidor recusa e a equipe assume", async () => {
+    const { ports, calls } = makePorts({
+      listUpcomingAppointments: async () => [UPCOMING],
+      cancelAppointment: async () => ({ ok: false, reason: "too_late" }),
+    });
+    const [, result] = await converse(["quero cancelar minha consulta", "sim"], { ports, contact: PATIENT });
+    expect(result!.outcome).toBe("HANDOFF");
+    expect(result!.flags).toContain("late_change");
+    expect(calls.handoff).toHaveLength(1);
   });
 });

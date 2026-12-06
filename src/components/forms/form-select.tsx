@@ -20,7 +20,9 @@ export interface SelectOption {
 /**
  * Select para formulários enviados como FormData. Mantém o valor num campo
  * oculto (o Radix não aceita valor vazio, e "nenhum" precisa chegar como "").
- * Funciona controlado (`value`) ou não controlado (`defaultValue`).
+ * Funciona controlado (`value`) ou não controlado (`defaultValue`). Dentro de um
+ * FormField (com `htmlFor` = `id`), liga o erro ou a descrição ao controle como
+ * o `fieldAria` faz nos campos de texto.
  */
 export function FormSelect({
   id,
@@ -31,6 +33,7 @@ export function FormSelect({
   placeholder = "Selecione",
   emptyLabel,
   invalid,
+  hasDescription = false,
   describedBy,
   onValueChange,
   disabled,
@@ -44,7 +47,11 @@ export function FormSelect({
   placeholder?: string;
   /** Quando informado, oferece a opção "nenhum" com este rótulo. */
   emptyLabel?: string;
+  /** Há erro no campo: o FormField mostra a mensagem com id `${id}-error`. */
   invalid?: boolean;
+  /** O FormField tem descrição (id `${id}-description`), lida quando não há erro. */
+  hasDescription?: boolean;
+  /** Substitui a ligação automática com o erro ou a descrição. */
   describedBy?: string;
   onValueChange?: (value: string) => void;
   disabled?: boolean;
@@ -66,7 +73,7 @@ export function FormSelect({
         <SelectTrigger
           id={id}
           aria-invalid={invalid || undefined}
-          aria-describedby={describedBy}
+          aria-describedby={describedBy ?? (invalid ? `${id}-error` : hasDescription ? `${id}-description` : undefined)}
           className="w-full"
         >
           <SelectValue placeholder={placeholder} />

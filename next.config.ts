@@ -33,6 +33,8 @@ const securityHeaders = [
     value: "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
   },
   { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+  // Outros sites não conseguem embutir respostas daqui (imagens, JSON, arquivos).
+  { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
   // Sistema interno com dados de saúde: nunca deve ser indexado.
   { key: "X-Robots-Tag", value: "noindex, nofollow" },
   ...(servedOverHttps

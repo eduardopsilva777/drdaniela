@@ -20,6 +20,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { TemplateCategory, TemplateStatus, TemplateUsage } from "@/generated/prisma/enums";
 import { useAction } from "@/hooks/use-action";
+import { useDialogAction } from "@/hooks/use-dialog-action";
 import { useResetOnHide } from "@/hooks/use-reset-on-hide";
 import { firstFieldError } from "@/lib/action-result";
 import {
@@ -53,12 +54,10 @@ function placeholders(body: string): number {
 
 /** Cadastro do modelo como existe na Meta. Aprovar é na Meta; aqui se registra a situação. */
 export function TemplateFormDialog({ template, trigger }: { template?: TemplateValues; trigger: ReactNode }) {
-  const [open, setOpen] = useState(false);
   const [body, setBody] = useState(template?.body ?? "");
   const [parameters, setParameters] = useState<string[]>(template?.parameters ?? []);
   const action = saveTemplateAction.bind(null, template?.id ?? null);
-  const { run, pending, fieldErrors, reset } = useAction(action, { onSuccess: () => setOpen(false) });
-  useResetOnHide(() => setOpen(false));
+  const { open, setOpen, run, pending, fieldErrors } = useDialogAction(action);
   const error = (field: string) => firstFieldError(fieldErrors, field);
   const count = useMemo(() => placeholders(body), [body]);
   const prefix = template ? `template-${template.id}` : "template-new";
@@ -71,8 +70,6 @@ export function TemplateFormDialog({ template, trigger }: { template?: TemplateV
         if (next) {
           setBody(template?.body ?? "");
           setParameters(template?.parameters ?? []);
-        } else {
-          reset();
         }
       }}
     >
@@ -105,10 +102,22 @@ export function TemplateFormDialog({ template, trigger }: { template?: TemplateV
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Categoria" htmlFor={`${prefix}-category`} error={error("category")}>
-              <FormSelect id={`${prefix}-category`} name="category" defaultValue={template?.category ?? "UTILITY"} options={options(TEMPLATE_CATEGORY_LABELS)} />
+              <FormSelect
+                id={`${prefix}-category`}
+                name="category"
+                defaultValue={template?.category ?? "UTILITY"}
+                options={options(TEMPLATE_CATEGORY_LABELS)}
+                invalid={Boolean(error("category"))}
+              />
             </FormField>
             <FormField label="Uso no CRM" htmlFor={`${prefix}-usage`} error={error("usage")}>
-              <FormSelect id={`${prefix}-usage`} name="usage" defaultValue={template?.usage ?? "FOLLOW_UP"} options={options(TEMPLATE_USAGE_LABELS)} />
+              <FormSelect
+                id={`${prefix}-usage`}
+                name="usage"
+                defaultValue={template?.usage ?? "FOLLOW_UP"}
+                options={options(TEMPLATE_USAGE_LABELS)}
+                invalid={Boolean(error("usage"))}
+              />
             </FormField>
           </div>
           <FormField

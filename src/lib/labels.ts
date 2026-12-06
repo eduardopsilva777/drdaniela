@@ -2,6 +2,7 @@ import type {
   AppointmentEventType,
   AppointmentStatus,
   AssistantOutcome,
+  AssistantRunStatus,
   ConsentPurpose,
   ConsentSource,
   ConversationMode,
@@ -233,6 +234,78 @@ export const ASSISTANT_OUTCOME_LABELS: Record<AssistantOutcome, string> = {
   SILENT: "Não respondeu",
   ERROR: "Erro",
 };
+
+export const ASSISTANT_RUN_STATUS_LABELS: Record<AssistantRunStatus, string> = {
+  PENDING: "Na fila",
+  PROCESSING: "Processando",
+  COMPLETED: "Concluída",
+  FAILED: "Falhou",
+  SKIPPED: "Ignorada",
+};
+
+/** Intenção identificada na mensagem do contato (registros e teste de perguntas). */
+const ASSISTANT_INTENT_LABELS: Record<string, string> = {
+  greeting: "cumprimento",
+  services: "procedimentos",
+  pricing: "valores",
+  schedule: "agendar",
+  reschedule: "remarcar",
+  cancel_appointment: "cancelar horário",
+  admin_info: "informações da clínica",
+  human: "falar com a equipe",
+  opt_out: "descadastro",
+  opt_in: "recadastro",
+  affirm: "confirmação",
+  deny: "recusa",
+  thanks: "agradecimento",
+  other: "outro assunto",
+};
+
+/** Sinais gravados numa execução; os com detalhe (ex.: `guard:price`) usam o prefixo. */
+const ASSISTANT_FLAG_LABELS: Record<string, string> = {
+  urgent_health: "possível urgência",
+  clinical_question: "pergunta de saúde",
+  human_mode: "conversa com a equipe",
+  knowledge_gap: "pergunta sem resposta aprovada",
+  guard_blocked: "resposta bloqueada na checagem",
+  guard: "checagem de segurança",
+  follow_up: "acompanhamento",
+  follow_up_skipped: "acompanhamento não enviado",
+  booking_conflict: "horário já ocupado",
+  booking_error: "falha ao agendar",
+  cancel_error: "falha ao cancelar",
+  model_error: "falha da IA",
+  model_error_after_action: "falha da IA após uma ação",
+  rate_limited: "limite de respostas por hora",
+  budget_exceeded: "limite mensal da IA",
+  assistant_disabled: "assistente desligado",
+  fallback_handoff: "encaminhada por segurança",
+  superseded: "substituída por mensagem mais nova",
+  no_text: "mensagem sem texto",
+  delivery: "falha no envio",
+};
+
+/** Motor que respondeu: regras (textos aprovados) ou IA (nome do modelo). */
+const ASSISTANT_ENGINE_LABELS: Record<string, string> = {
+  rules: "Motor por regras",
+  keywords: "Palavra-chave",
+  safety: "Regra de segurança",
+  limits: "Limite de respostas",
+  media: "Aviso de mídia (áudio, foto ou arquivo)",
+};
+
+export function assistantEngineLabel(engine: string | null | undefined): string {
+  if (!engine) return "—";
+  return ASSISTANT_ENGINE_LABELS[engine] ?? `IA (${engine.slice(engine.indexOf(":") + 1)})`;
+}
+
+export function assistantIntentLabel(intent: string): string {
+  return ASSISTANT_INTENT_LABELS[intent] ?? ASSISTANT_OUTCOME_LABELS[intent.toUpperCase() as AssistantOutcome] ?? intent;
+}
+
+export function assistantFlagLabel(flag: string): string {
+  return ASSISTANT_FLAG_LABELS[flag] ?? ASSISTANT_FLAG_LABELS[flag.split(":")[0] ?? ""] ?? flag;
+}
 
 export const ASSISTANT_OUTCOME_TONES: Record<AssistantOutcome, Tone> = {
   ANSWERED: "success",

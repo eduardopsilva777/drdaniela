@@ -26,6 +26,7 @@ import {
 import { Input } from "@/components/ui/input";
 import type { UserRole } from "@/generated/prisma/enums";
 import { useAction } from "@/hooks/use-action";
+import { useDialogAction } from "@/hooks/use-dialog-action";
 import { useResetOnHide } from "@/hooks/use-reset-on-hide";
 import { firstFieldError } from "@/lib/action-result";
 import { ROLE_LABELS, STAFF_ROLES } from "@/lib/auth/permissions";
@@ -95,29 +96,21 @@ function TemporaryPasswordDialog({
 }
 
 export function NewStaffButton() {
-  const [open, setOpen] = useState(false);
   const [role, setRole] = useState<UserRole>("RECEPTION");
   const [created, setCreated] = useState<{ name: string; password: string } | null>(null);
   // Ref (e não estado): o nome precisa estar disponível no retorno da mesma submissão.
   const submittedName = useRef("");
-  const { run, pending, fieldErrors, reset } = useAction(createStaffAction, {
+  const { open, setOpen, run, pending, fieldErrors } = useDialogAction(createStaffAction, {
+    onClose: () => setRole("RECEPTION"),
     onSuccess: ({ temporaryPassword }) => {
-      setOpen(false);
       setCreated({ name: submittedName.current, password: temporaryPassword });
     },
   });
-  useResetOnHide(() => setOpen(false));
   const error = (field: string) => firstFieldError(fieldErrors, field);
 
   return (
     <>
-      <Dialog
-        open={open}
-        onOpenChange={(next) => {
-          setOpen(next);
-          if (!next) reset();
-        }}
-      >
+      <Dialog open={open} onOpenChange={setOpen}>
         <DialogTrigger asChild>
           <Button>Nova conta</Button>
         </DialogTrigger>
@@ -149,6 +142,8 @@ export function NewStaffButton() {
                 value={role}
                 onValueChange={(value) => setRole(value as UserRole)}
                 options={ROLE_OPTIONS}
+                invalid={Boolean(error("role"))}
+                hasDescription
               />
             </FormField>
             <DialogFooter>
@@ -271,6 +266,8 @@ function EditStaffDialog({ staff, onClose }: { staff: StaffRow; onClose: () => v
               value={role}
               onValueChange={(value) => setRole(value as UserRole)}
               options={ROLE_OPTIONS}
+              invalid={Boolean(error("role"))}
+              hasDescription
             />
           </FormField>
           <DialogFooter>

@@ -1,3 +1,86 @@
+# Auditoria completa — Cloudflare Workers (05/12/2026)
+
+Escopo: a Clinni já no ar no Cloudflare Workers (OpenNext + Hyperdrive + Supabase em São Paulo). Quatro frentes: segurança, dados e rotinas automáticas, comportamento no Workers e telas/acessibilidade. A IA (assistente do WhatsApp) teve auditoria própria; os achados dela entram na fase seguinte, de desenvolvimento da IA.
+
+Escala: **Crítica** · **Alta** · **Média** · **Baixa**.
+
+**Resultado:** um achado crítico (ninguém conseguia entrar no sistema no Workers), corrigido e conferido no ar. Os demais corrigidos, salvo os marcados como pendentes.
+
+## Segurança
+
+| # | Severidade | Achado | Situação |
+| --- | --- | --- | --- |
+| S1 | Crítica | **Login impossível no Workers.** O Argon2id (hash-wasm) compilava WebAssembly na hora, o que o Workers proíbe. A verificação engolia o erro e respondia "senha incorreta" — e a tentativa ainda contava para o bloqueio. | **Corrigido:** o build extrai o WebAssembly para arquivos `.wasm` importados (`scripts/cloudflare-hash-wasm.mjs`); a verificação só trata hash malformado como senha errada, o resto vira erro. Conferido no ar (workerd local e produção, ~170–560 ms de CPU por login). |
+| S2 | Alta | **Corrida no limite de tentativas.** Várias tentativas em paralelo passavam pela mesma contagem antes de qualquer falha ser gravada. | **Corrigido:** reserva da tentativa sob trava por e-mail (`pg_advisory_xact_lock`) antes de conferir a senha; vale para login e troca de senha. |
+| S3 | Média | **IP falsificável e limite por IP desligado no Cloudflare.** O IP vinha do X-Forwarded-For mesmo sem proxy confiável; no Workers o limite por IP ficava desligado (Argon2 é caro: abuso de CPU). | **Corrigido:** IP só de fonte confiável — `CF-Connecting-IP` no Workers, X-Forwarded-For só com `TRUST_PROXY`; sem fonte, nenhum IP. Limite por IP sempre ativo no Workers. |
+| S4 | Média | **Bloqueio proposital da conta.** Errar 5 vezes a senha de alguém trancava a pessoa por 15 min. | **Corrigido:** com IP confiável, quem entra de um IP onde já entrou com sucesso (30 dias) só é barrado pelas falhas desse IP. |
+| S5 | Média | **Sessão mantida após troca de senha.** O token antigo seguia válido. | **Corrigido:** todas as sessões encerradas e uma nova criada (novo cookie). |
+| S6 | Média | **Conversa ligada ao telefone antigo.** Trocando o telefone de paciente/lead, a conversa do número antigo continuava ligada a ele (o assistente veria agendamentos de outra pessoa). | **Corrigido:** desliga a conversa antiga, liga a do número novo; o assistente confere o vínculo antes de usar. |
+| S7 | Média | **Apagamento LGPD incompleto.** Ficavam detalhes de tarefas (resumo do encaminhamento), motivo do encaminhamento e anotações do assistente. | **Corrigido** e testado. |
+| S8 | Média | **Webhook sem conferir o número.** Eventos de outro número da mesma conta Meta eram aceitos. | **Corrigido:** filtra por `WHATSAPP_PHONE_NUMBER_ID`. |
+| S9 | Baixa | **Auditoria apagável com TRUNCATE** (direto ou em cascata). | **Corrigido:** trigger por comando (migração `20261205120000`). **Pendente:** aplicar no Supabase (`npm run cf:migrate`). |
+| S10 | Baixa | **Testes da base de conhecimento fora do limite de gasto com IA.** | **Corrigido:** respeitam e entram no limite mensal; no máximo 30 por pessoa por hora. |
+| S11 | Baixa | **Memória de endereços de clínicas inundável** (endereços aleatórios expulsavam as clínicas reais). | **Corrigido:** listas separadas, com descarte do mais antigo. |
+| S12 | Baixa | Cabeçalho `Cross-Origin-Resource-Policy` ausente. | **Corrigido** (`same-origin`). |
+
+## Dados e rotinas automáticas
+
+| # | Severidade | Achado | Situação |
+| --- | --- | --- | --- |
+| D1 | Alta | **Cache de consultas do Hyperdrive ligado.** Leituras logo após escritas podiam vir com até ~75 s de atraso (sessão encerrada ainda valendo, listas antigas, checagem de duplicidade errada). | **Corrigido:** cache desligado no Hyperdrive em uso e no script de criação. |
+| D2 | Média | **Webhook respondia 200 mesmo com evento falho** (a Meta não reenviava). | **Corrigido:** 500 quando algum evento falha; os já processados são ignorados na reentrega. |
+| D3 | Média | **Tempo esgotado no envio gerava reenvio** (a Meta pode ter aceitado: mensagem duplicada). | **Corrigido:** tempo esgotado = resultado desconhecido, sem reenvio automático; a equipe confere (tarefa). |
+| D4 | Média | **Lembretes de retorno acumulados** com o WhatsApp desligado sairiam todos fora de hora ao ligar. | **Corrigido:** atrasados mais de 3 dias são cancelados; o retorno segue na lista de retornos. |
+| D5 | Baixa | Acompanhamentos da IA com falha temporária nunca eram reenviados; primeiro envio interrompido ficava pendente para sempre. | **Corrigido:** reenvio inclui acompanhamentos (só texto); envio interrompido vira falha com tarefa para a equipe. |
+| D6 | Baixa | Painel: "agendamentos hoje" parava em 30. | **Corrigido:** contagem à parte. |
+| D7 | Baixa | Duas marcações simultâneas podiam "ganhar" o mesmo retorno; remarcações simultâneas davam erro genérico. | **Corrigido:** atualização condicional e mensagem clara. |
+| D8 | Baixa | Lembrete com erro inesperado repetia para sempre. | **Corrigido:** conta tentativas; esgotadas, falha com tarefa. |
+| D9 | Baixa | Janela de envio com início depois do fim parava os lembretes. | **Corrigido:** validação na configuração. |
+| D10 | Baixa | Lead marcado como perdido mantinha horário na agenda. | **Corrigido:** exige cancelar ou concluir o agendamento antes. |
+| D11 | Baixa | Lembrete em envio durante uma remarcação podia sair com o horário antigo. | **Pendente** (janela de segundos; baixo impacto). |
+| D12 | Média (inativo) | **Várias clínicas no Workers não funcionam** (cadastro de clínicas usa conexão global e `DATABASE_URL`). | **Pendente:** hoje o Workers roda com uma clínica. Ver [hospedagem.md](hospedagem.md). |
+| D13 | Alta (inativo) | **Fila da IA dentro do webhook** passa do limite de 30 s do Workers; execuções cortadas voltavam sem limite de tentativas. | **Fase da IA** (fila primeiro, tentativas limitadas). Inativo enquanto WhatsApp e IA estão desligados no Workers. |
+
+## Telas e acessibilidade
+
+| # | Severidade | Achado | Situação |
+| --- | --- | --- | --- |
+| U1 | Média | Configurações do assistente e teste de pergunta falhavam sem mensagem visível. | **Corrigido:** aviso + foco no primeiro campo com erro (todas as telas que usam `useAction`). |
+| U2 | Média | Diálogos reabriam com os erros e valores da tentativa anterior. | **Corrigido:** `useDialogAction` limpa tudo em qualquer fechamento (lead, paciente, procedimento, equipe, modelos, base, protocolos, cuidados, agendamento). |
+| U3 | Média | Quadro de leads: o cartão inteiro arrastava, atrapalhando o teclado e o leitor de tela. | **Corrigido:** botão próprio de arrastar em cada cartão. |
+| U4 | Média | A recepção abria o assistente numa aba sem permissão. | **Corrigido:** só aparecem as abas do perfil; abre na primeira permitida. |
+| U5 | Média | WhatsApp: conversa longa empurrava a página e abria na mensagem mais antiga. | **Corrigido:** rolagem própria, abre na mais recente. |
+| U6 | Baixa | Diálogos com valores antigos ao ocultar a página. | **Corrigido** (junto com U2). |
+| U7 | Baixa | Sem tela de erro geral e sem "não encontrado" dentro da área logada. | **Corrigido.** |
+| U8 | Baixa | Contorno de foco fraco (contraste). | **Corrigido:** cor cheia nos componentes base. |
+| U9 | Baixa | Diálogos altos cortados em telas pequenas. | **Corrigido:** altura máxima com rolagem. |
+| U10–U13 | Baixa | Erros silenciosos na conversão de lead, busca que não seguia o endereço, listas sem ligação de erro para leitor de tela, menu móvel que não fechava. | **Corrigidos.** |
+| U14 | Baixa | Textos técnicos em inglês nos registros do assistente; "dia(s)". | **Corrigido:** rótulos em português e plural correto. |
+| U15 | Baixa | Cores fora do padrão visual na agenda e nas mensagens automáticas da ficha do paciente. | **Corrigido.** |
+| U16 | Baixa | Painel inicial contava só as consultas exibidas (máx. 30), não o dia inteiro. | **Corrigido.** |
+
+# IA do WhatsApp — travas de segurança v2 (05/12/2026)
+
+Auditoria própria da IA: 15 achados. Primeira entrega, a de maior risco: segurança do paciente.
+
+| # | Severidade | Achado | Situação |
+| --- | --- | --- | --- |
+| IA1 | Alta | **Urgência de saúde ignorada com a equipe atendendo** (e com a IA desligada, que é o padrão). | **Corrigido:** a checagem de urgência roda antes de tudo nos dois motores. Abre tarefa urgente sempre; o aviso de segurança (SAMU 192) sai no máximo a cada 6 h por conversa. Lista de sinais ampliada com complicações estéticas (pele branca após preenchimento, mancha roxa que se espalha, bolhas, visão dupla, dificuldade para engolir, garganta fechando, reação alérgica forte, pus, febre). |
+| IA2 | Alta | Pergunta de saúde respondida com o texto do próprio modelo. | **Corrigido:** vai sempre o texto aprovado pela clínica. Nova checagem barra remédio, dose, pomada, compressa e frases como "é normal inchar" quando não estão na base aprovada. |
+| IA7 | Média | Checagem de preço e promessas fácil de driblar. | **Corrigido:** valor sem "R$" ("fica 350 no pix"), parcela ("12x de 99"), número de parcelas, desconto/grátis/brinde/promoção sem fonte, "confirmado"/"te espero" sem ação concluída, link comparado por inteiro. |
+| IA12 | Baixa | "ok, vou ver com meu marido" contava como confirmação; "não confirmo" confirmava presença. | **Corrigido.** |
+| IA3 | Alta | Mensagem enviada durante uma resposta esperava o próximo ciclo (até 5 min) e repetia a resposta anterior, com nova apresentação. | **Corrigido:** espera de 3 s no webhook (rajada vira uma resposta só); ao terminar, a fila puxa na hora as mensagens da mesma conversa; histórico montado com todas as mensagens até agora, separando só o que nenhuma execução tratou. |
+| IA4 / D13 | Alta (inativo) | No Workers, o segundo plano é cortado em 30 s; execução cortada voltava à fila sem limite. Vaga do limitador de chamadas à IA ficava presa. | **Parcial:** execução cortada mais de 3 vezes para, a equipe assume e o contato é avisado; vaga do limitador volta sozinha após o tempo limite. **Pendente:** fila do Cloudflare (Queues) antes de ligar WhatsApp e IA no Workers. |
+| IA5 | Média-alta | Agendamento confirmado não era à prova de repetição (turno refeito após queda). | **Corrigido:** agendar, remarcar e cancelar reconhecem a ação já feita e contam como concluída. |
+| IA13 | Baixa | Nova tentativa do turno repetia observação e oportunidade na linha do tempo do lead. | **Corrigido.** |
+| IA14 | Baixa | `register_lead` contava ao modelo que existe outro cadastro com o mesmo nome (consulta de "fulana é cliente?"). | **Corrigido:** checagem uma vez por conversa, só para a equipe. |
+| IA9 | Alta | Celular com e sem o 9º dígito virava duas pessoas: conversa separada, paciente sem vínculo e o "PARAR" não valia para o cadastro (risco LGPD). Lembretes e limite de mensagens também comparavam o número exato. | **Corrigido:** `phoneVariants` em vínculo, conversa, descadastro, lembretes, limite e duplicidade de cadastro. |
+| IA6 | Média | Mensagem do contato com quebra de linha podia imitar fala da equipe ou aviso do sistema no histórico. | **Corrigido:** cada mensagem vai em `<msg>` e os avisos do servidor em `<aviso_do_sistema>`; regra 7 atualizada. |
+| IA8 | Média | Telefone de mais de um paciente: o contexto ainda levava nome, agenda, retornos e último atendimento de uma delas; a IA podia listar agenda e confirmar presença. | **Corrigido:** nada pessoal no contexto e ferramentas de agenda/presença/retorno recusadas; vale também no acompanhamento. |
+| IA11 | Média (custo) | Cada chamada do mesmo turno (2 a 5) pagava de novo o contexto inteiro do contato (base, histórico, notas). | **Corrigido:** cache automático da conversa, além do cache fixo das instruções. |
+| IA15 | Baixa | Dava para cancelar ou remarcar pela IA minutos antes do horário; confirmar um agendamento não conferia se a clínica tinha desligado o agendamento. | **Corrigido:** antecedência configurável (padrão 24 h, 0 desliga) — em cima da hora a equipe assume; trava repetida no servidor na confirmação. |
+| IA10 | Média | Áudio, foto e toque em botão não geravam resposta nem tarefa (o PARAR pelo botão do lembrete era ignorado). | **Corrigido:** botões e listas viram texto; áudio, foto, vídeo e documento recebem aviso pedindo texto (mensagem configurável) e viram tarefa — urgente para foto/vídeo de paciente; a legenda é lida. O conteúdo da mídia continua sem download (próximo passo, se a clínica quiser ver no Clinni). |
+
 # Auditoria técnica — preparação para produção (02/11/2026)
 
 Escopo: todo o conjunto de alterações não commitadas (etapas 2–8), segurança da aplicação e prontidão operacional. Sem funcionalidades novas: as mudanças abaixo corrigem riscos ou dão suporte à operação (rotação de chave, avisos de configuração).

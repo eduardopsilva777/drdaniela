@@ -2,7 +2,7 @@ import "server-only";
 
 import { Prisma } from "@/generated/prisma/client";
 import type { AppointmentStatus } from "@/generated/prisma/enums";
-import { QUALIFICATION_FIELD_LABELS, type AssistantConfig } from "@/lib/assistant-config";
+import { fillTemplate, QUALIFICATION_FIELD_LABELS, type AssistantConfig } from "@/lib/assistant-config";
 import {
   addDaysToKey,
   dateKeyOf,
@@ -16,13 +16,16 @@ import {
 } from "@/lib/datetime";
 import { firstName, formatShortDateTime } from "@/lib/format";
 import { LEAD_STATUS_LABELS } from "@/lib/labels";
+import { phoneVariants, samePhone } from "@/lib/phone";
 import type { AgentContactProfile, AgentHistoryMessage } from "@/server/assistant/agent/prompt";
 import { failedTurnUsage, runAgentTurn, type AgentTurnResult } from "@/server/assistant/agent/run-turn";
 import type { AgentPorts, ReturnOption, ReturnResponse } from "@/server/assistant/agent/tools";
 import { costMicros, type AgentRuntime, type AgentUsage } from "@/server/assistant/agent/types";
 import { computeAvailableSlots, formatSlotLabel } from "@/server/assistant/availability";
+import { tooLateToChange } from "@/server/assistant/change-policy";
 import { runTurn, type ContactContext, type PortResult, type TurnResult } from "@/server/assistant/engine";
 import { RulesAssistantModel } from "@/server/assistant/rules-model";
+import { splitConversation } from "@/server/assistant/conversation-window";
 import { readAssistantState, type AppointmentOption, type StoredSlot } from "@/server/assistant/state";
 import { detectConsentKeyword, normalizeText, searchTerms } from "@/server/assistant/text";
 import { AssistantModelError, type AssistantModel, type HistoryMessage, type Intent, type KnowledgePassage } from "@/server/assistant/types";
@@ -33,10 +36,12 @@ import type { DbClient } from "@/server/db/prisma";
 import { DomainError } from "@/server/errors";
 import { logger } from "@/server/logger";
 import { maskSensitiveText } from "@/server/logging/redact";
+import { isInboundMedia, MEDIA_LABELS, mediaCaption, mediaMention, type InboundMedia } from "@/server/whatsapp/media";
 import type { WhatsAppProvider } from "@/server/whatsapp/types";
 
 import { changeAppointmentStatus, createAppointment, rescheduleAppointment } from "./appointments";
 import { getAssistantActor, ASSISTANT_USER_ID } from "./assistant-actor";
+import { monthlyBudgetExceeded } from "./assistant-budget";
 import { getAssistantConfig } from "./assistant-settings";
 import { applyOptIn, applyOptOut } from "./consent";
 import type { Actor } from "./context";
@@ -105,14 +110,30 @@ const MAX_RUN_ATTEMPTS = 3;
 const HISTORY_LIMIT = 8;
 const BLOCKING_STATUSES: AppointmentStatus[] = ["SCHEDULED", "CONFIRMED", "COMPLETED"];
 
-async function claimRuns(db: DbClient, now: Date, limit: number, conversationId?: string): Promise<string[]> {
+/** Execuções extras da mesma conversa puxadas logo após cada resposta (ver `processAssistantQueue`). */
+const MAX_DRAINED_RUNS = 10;
+/** Espera de quem encontra a conversa reservada por outra execução. */
+const BUSY_RETRY_MS = 15_000;
+
+async function claimRuns(
+  db: DbClient,
+  now: Date,
+  limit: number,
+  conversationId?: string,
+  options: { skipLeaseDelay?: boolean } = {},
+): Promise<string[]> {
   const conversationFilter = conversationId ? Prisma.sql`AND "conversation_id" = ${conversationId}::uuid` : Prisma.empty;
+  // A espera curta de quem encontrou a conversa reservada (sem código de erro)
+  // pode ser pulada por quem acabou de liberar a reserva. Esperas após falha do motor, não.
+  const leaseDelay = options.skipLeaseDelay
+    ? Prisma.sql`OR ("error_code" IS NULL AND "next_attempt_at" <= ${new Date(now.getTime() + BUSY_RETRY_MS)})`
+    : Prisma.empty;
   const rows = await db.$queryRaw<Array<{ id: string; created_at: Date }>>`
     UPDATE "assistant_runs" SET "status" = 'PROCESSING', "locked_at" = ${now}, "attempts" = "attempts" + 1
     WHERE "id" IN (
       SELECT "id" FROM "assistant_runs"
       WHERE "status" = 'PENDING'
-        AND ("next_attempt_at" IS NULL OR "next_attempt_at" <= ${now})
+        AND ("next_attempt_at" IS NULL OR "next_attempt_at" <= ${now} ${leaseDelay})
         ${conversationFilter}
       ORDER BY "created_at" ASC
       LIMIT ${limit}
@@ -146,7 +167,9 @@ export async function processAssistantQueue(
 
   const ids = await claimRuns(db, now, options.limit ?? 20, options.conversationId);
   summary.claimed = ids.length;
-  for (const [index, id] of ids.entries()) {
+  let drained = 0;
+  for (let index = 0; index < ids.length; index += 1) {
+    const id = ids[index]!;
     // As execuções do lote rodam uma após a outra. A que não teria tempo de
     // terminar antes de outro processador a considerar presa volta para a fila
     // (com as seguintes), em vez de arriscar processamento em dobro.
@@ -160,9 +183,10 @@ export async function processAssistantQueue(
       summary.released += released.count;
       break;
     }
+    let conversationId: string | null = null;
     try {
       // A reserva da conversa conta a partir do início desta execução (não do lote).
-      await processRun(db, deps, id, now, new Date(now.getTime() + elapsedMs), timings.leaseMs, summary);
+      conversationId = await processRun(db, deps, id, now, new Date(now.getTime() + elapsedMs), timings.leaseMs, summary);
     } catch (error) {
       logger.error("assistant.run.unexpected", { err: error });
       await db.assistantRun.update({
@@ -170,6 +194,15 @@ export async function processAssistantQueue(
         data: { status: "FAILED", errorCode: "unexpected", errorMessage: "Falha inesperada no processamento.", completedAt: now },
       });
       summary.failed += 1;
+    }
+    // Mensagens que chegaram durante esta resposta (devolvidas à fila porque a
+    // conversa estava reservada) seguem na hora, sem esperar o próximo ciclo.
+    if (conversationId && drained < MAX_DRAINED_RUNS) {
+      const claimNow = new Date(now.getTime() + (Date.now() - startedAt));
+      const more = await claimRuns(db, claimNow, MAX_DRAINED_RUNS - drained, conversationId, { skipLeaseDelay: true });
+      drained += more.length;
+      summary.claimed += more.length;
+      ids.push(...more);
     }
   }
   return summary;
@@ -191,7 +224,7 @@ async function processRun(
   leaseFrom: Date,
   leaseMs: number,
   summary: AssistantQueueSummary,
-) {
+): Promise<string | null> {
   const record = await db.assistantRun.findUniqueOrThrow({
     where: { id: runId },
     select: {
@@ -213,16 +246,22 @@ async function processRun(
   if (lease.count === 0) {
     await db.assistantRun.update({
       where: { id: record.id },
-      data: { status: "PENDING", lockedAt: null, attempts: { decrement: 1 }, nextAttemptAt: new Date(now.getTime() + 15_000) },
+      data: { status: "PENDING", lockedAt: null, attempts: { decrement: 1 }, nextAttemptAt: new Date(now.getTime() + BUSY_RETRY_MS) },
     });
     summary.retried += 1;
-    return;
+    return null;
   }
 
   try {
+    // Execução cortada no meio repetidas vezes (ex.: limite de tempo do servidor):
+    // não volta mais para a fila. A equipe assume e o contato é avisado.
+    if (record.attempts > MAX_RUN_ATTEMPTS) {
+      await giveUpInterruptedRun(db, deps, record, now, summary);
+      return record.conversationId;
+    }
     if (record.kind === "FOLLOW_UP" || !record.inboundMessageId || !record.inboundMessage) {
       await executeFollowUp(db, deps, { id: record.id, attempts: record.attempts, conversationId: record.conversationId, createdAt: record.createdAt }, now, summary);
-      return;
+      return record.conversationId;
     }
     const run: LoadedRun = {
       id: record.id,
@@ -234,12 +273,64 @@ async function processRun(
     if (await isSuperseded(db, run, record.inboundMessage.createdAt)) {
       await finishRun(db, run.id, now, run.inboundAt, { status: "SKIPPED", outcome: "SILENT", flags: ["superseded"] });
       summary.skipped += 1;
-      return;
+      return record.conversationId;
     }
     await executeTurn(db, deps, run, now, summary);
   } finally {
     await db.whatsAppConversation.update({ where: { id: record.conversationId }, data: { assistantLockedUntil: null } });
   }
+  return record.conversationId;
+}
+
+async function giveUpInterruptedRun(
+  db: DbClient,
+  deps: AssistantDependencies,
+  record: {
+    id: string;
+    kind: "REPLY" | "FOLLOW_UP";
+    attempts: number;
+    createdAt: Date;
+    conversationId: string;
+    inboundMessageId: string | null;
+    inboundMessage: { createdAt: Date; receivedAt: Date | null } | null;
+  },
+  now: Date,
+  summary: AssistantQueueSummary,
+) {
+  const inboundAt = record.inboundMessage?.receivedAt ?? record.inboundMessage?.createdAt ?? record.createdAt;
+  const flags = ["interrupted"];
+  if (record.kind === "REPLY" && record.inboundMessageId) {
+    const reason = "Falha do atendimento automático (interrompido)";
+    await db.whatsAppConversation.update({
+      where: { id: record.conversationId },
+      data: { mode: "HUMAN", handoffAt: now, handoffReason: reason },
+    });
+    await openTask(db, {
+      kind: "HANDOFF",
+      title: "Atender contato no WhatsApp",
+      details: `${reason}: a mensagem não foi respondida automaticamente.`,
+      conversationId: record.conversationId,
+      dedupeKey: `handoff:${record.conversationId}`,
+    });
+    const config = await getAssistantConfig(db);
+    const run: LoadedRun = {
+      id: record.id,
+      attempts: record.attempts,
+      conversationId: record.conversationId,
+      inboundMessageId: record.inboundMessageId,
+      inboundAt,
+    };
+    flags.push("fallback_handoff");
+    await sendReply(db, deps, run, now, fillHandoffMessage(config), "SYSTEM", flags);
+  }
+  await finishRun(db, record.id, now, inboundAt, {
+    status: "FAILED",
+    outcome: "ERROR",
+    flags,
+    errorCode: "interrupted",
+    errorMessage: "Execução interrompida repetidas vezes.",
+  });
+  summary.failed += 1;
 }
 
 /**
@@ -296,31 +387,90 @@ async function finishRun(
   });
 }
 
+/**
+ * Mensagem do contato mais nova já tratada por outra execução concluída (com ou
+ * sem resposta), até a mensagem que disparou esta. Ver `splitConversation`.
+ */
+async function handledUpTo(db: DbClient, conversationId: string, runId: string, triggerId: string) {
+  const trigger = await db.whatsAppMessage.findUnique({ where: { id: triggerId }, select: { createdAt: true } });
+  if (!trigger) return null;
+  const last = await db.assistantRun.findFirst({
+    where: {
+      conversationId,
+      id: { not: runId },
+      kind: "REPLY",
+      status: "COMPLETED",
+      inboundMessage: { createdAt: { lte: trigger.createdAt } },
+    },
+    orderBy: [{ inboundMessage: { createdAt: "desc" } }, { inboundMessageId: "desc" }],
+    select: { inboundMessage: { select: { id: true, createdAt: true } } },
+  });
+  return last?.inboundMessage ?? null;
+}
+
 /** Mensagens recentes decifradas, separando o histórico das mensagens ainda sem resposta. */
 async function loadConversationText(db: DbClient, conversationId: string, run: LoadedRun, keyring: Keyring | null) {
   const recent = await db.whatsAppMessage.findMany({
     where: { conversationId, body: { not: null } },
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     take: 20,
-    select: { id: true, direction: true, body: true, createdAt: true },
+    select: { id: true, direction: true, type: true, body: true, createdAt: true },
   });
   const chronological = recent.reverse().map((message) => ({
     ...message,
     text: openText(message.body, messageContext(conversationId), keyring) ?? "",
   }));
-  const triggerIndex = chronological.findIndex((message) => message.id === run.inboundMessageId);
-  const upToTrigger = triggerIndex >= 0 ? chronological.slice(0, triggerIndex + 1) : chronological;
-  let start = upToTrigger.length;
-  while (start > 0 && upToTrigger[start - 1]!.direction === "INBOUND") start -= 1;
-  const unanswered = upToTrigger.slice(start).slice(-5);
-  const history: HistoryMessage[] = upToTrigger
-    .slice(0, start)
-    .slice(-HISTORY_LIMIT)
-    .map((message) => ({
-      from: message.direction === "INBOUND" ? "contact" : "clinic",
-      text: maskSensitiveText(message.text).slice(0, 800),
-    }));
-  return { text: unanswered.map((message) => message.text).join("\n").trim(), history };
+  const { history, unanswered } = splitConversation(chronological, {
+    triggerId: run.inboundMessageId,
+    handled: await handledUpTo(db, conversationId, run.id, run.inboundMessageId),
+  });
+  // Áudio, foto, vídeo ou documento: só a legenda entra no texto a responder.
+  const media = unanswered.flatMap((message) => (message.direction === "INBOUND" && isInboundMedia(message.type) ? [message.type] : []));
+  return {
+    media,
+    text: unanswered
+      .map((message) => (isInboundMedia(message.type) ? mediaCaption(message.type, message.text) : message.text))
+      .filter(Boolean)
+      .join("\n")
+      .trim(),
+    history: history.slice(-HISTORY_LIMIT).map(
+      (message): HistoryMessage => ({
+        from: message.direction === "INBOUND" ? "contact" : "clinic",
+        text: maskSensitiveText(message.text).slice(0, 800),
+      }),
+    ),
+  };
+}
+
+/**
+ * Defesa extra contra vínculo errado: a conversa é do número `contactPhone`.
+ * Se o paciente ou lead ligado a ela não tem mais esse número (troca de
+ * telefone feita fora do fluxo normal, dado antigo), o assistente trata o
+ * contato como desconhecido — nunca mostra agendamentos ou dados de outra pessoa.
+ * Um paciente vindo da conversão do lead deste número continua valendo.
+ */
+function withVerifiedContactLinks<
+  T extends {
+    contactPhone: string;
+    patientId: string | null;
+    leadId: string | null;
+    patient: { id: string; phone: string } | null;
+    lead: { id: string; phone: string; patientId: string | null } | null;
+  },
+>(conversation: T): T {
+  // Com ou sem o nono dígito do celular, é o mesmo número.
+  const leadOk = !conversation.lead || samePhone(conversation.lead.phone, conversation.contactPhone);
+  const patientOk =
+    !conversation.patient ||
+    samePhone(conversation.patient.phone, conversation.contactPhone) ||
+    (leadOk && conversation.lead?.patientId === conversation.patient.id);
+  if (leadOk && patientOk) return conversation;
+  logger.warn("assistant.contact_link_mismatch", { conversationId: (conversation as { id?: string }).id, leadOk, patientOk });
+  return {
+    ...conversation,
+    ...(leadOk ? {} : { lead: null, leadId: null }),
+    ...(patientOk ? {} : { patient: null, patientId: null }),
+  };
 }
 
 async function executeTurn(db: DbClient, deps: AssistantDependencies, run: LoadedRun, now: Date, summary: AssistantQueueSummary) {
@@ -335,13 +485,13 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
       patientId: true,
       leadId: true,
       assistantMemory: true,
-      patient: { select: { id: true, fullName: true, preferredName: true, whatsappOptIn: true, marketingOptIn: true } },
-      lead: { select: { id: true, name: true, whatsappOptIn: true, status: true, interest: true } },
+      patient: { select: { id: true, fullName: true, preferredName: true, whatsappOptIn: true, marketingOptIn: true, phone: true } },
+      lead: { select: { id: true, name: true, whatsappOptIn: true, status: true, interest: true, phone: true, patientId: true } },
     },
-  });
+  }).then(withVerifiedContactLinks);
   const config = await getAssistantConfig(db);
-  const { text, history } = await loadConversationText(db, run.conversationId, run, deps.keyring);
-  if (!text) {
+  const { text, history, media } = await loadConversationText(db, run.conversationId, run, deps.keyring);
+  if (!text && media.length === 0) {
     await finishRun(db, run.id, now, run.inboundAt, { status: "COMPLETED", outcome: "SILENT", flags: ["no_text"] });
     summary.completed += 1;
     return;
@@ -365,9 +515,7 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
     }
   }
 
-  const activePatients = conversation.patientId
-    ? await db.patient.count({ where: { phone: conversation.contactPhone, isActive: true } })
-    : 0;
+  const ambiguous = await isSharedPhone(db, conversation);
   const contact: ContactContext = {
     kind: conversation.patient ? "patient" : conversation.lead ? "lead" : "unknown",
     firstName: conversation.patient
@@ -375,7 +523,7 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
       : conversation.lead
         ? firstName(conversation.lead.name)
         : null,
-    ambiguous: activePatients > 1,
+    ambiguous,
     remindersConsent: Boolean(conversation.patient?.whatsappOptIn ?? conversation.lead?.whatsappOptIn),
     optedOut: Boolean(conversation.optedOutAt),
   };
@@ -400,6 +548,30 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
     return;
   }
 
+  // Áudio, foto, vídeo ou documento: o assistente não abre o conteúdo. A equipe
+  // ganha uma tarefa (urgente para foto ou vídeo de paciente: pode ser reação a
+  // um procedimento) e, sem texto junto, o contato recebe um aviso pedindo texto.
+  if (media.length > 0) {
+    flags.push(...new Set(media.map((type) => `media:${type.toLowerCase()}`)));
+    if (mode === "ASSISTANT") await notifyTeamAboutMedia(db, conversation.id, contact, media);
+    if (!text) {
+      const replyMessageId =
+        mode === "ASSISTANT"
+          ? await sendReply(db, deps, run, now, fillTemplate(config.messages.mediaReceived, { tipo: mediaMention(media) }), "ASSISTANT", flags)
+          : null;
+      summary.replied += replyMessageId ? 1 : 0;
+      await finishRun(db, run.id, now, run.inboundAt, {
+        status: "COMPLETED",
+        outcome: replyMessageId ? "ASKED" : "SILENT",
+        flags,
+        engine: "media",
+        replyMessageId,
+      });
+      summary.completed += 1;
+      return;
+    }
+  }
+
   const today = todayKey(deps.timeZone, now);
 
   // IA generativa, salvo quando o limite mensal de gasto foi atingido: aí segue o motor por regras.
@@ -419,7 +591,7 @@ async function executeTurn(db: DbClient, deps: AssistantDependencies, run: Loade
     let result: TurnResult & Partial<Pick<AgentTurnResult, "memory" | "usage" | "modelCalls" | "modelLatencyMs" | "toolCalls" | "engine">>;
     if (agent) {
       result = await runAgentTurn(
-        await buildAgentInput(db, deps, { kind: "reply", conversation, config, contact, now, today, run, mode }),
+        await buildAgentInput(db, deps, { kind: "reply", conversation, config, contact, now, today, run, mode, media }),
         ports,
         agent,
       );
@@ -526,12 +698,6 @@ type ConversationForTurn = {
 };
 
 /** Custo estimado do mês corrente (fuso da clínica) já atingiu o limite configurado? */
-async function monthlyBudgetExceeded(db: DbClient, timeZone: string, now: Date, budgetUsd: number): Promise<boolean> {
-  const monthStart = zonedDateTime(startOfMonthKey(todayKey(timeZone, now)), "00:00", timeZone);
-  const spent = await db.assistantRun.aggregate({ where: { createdAt: { gte: monthStart } }, _sum: { costMicros: true } });
-  return (spent._sum.costMicros ?? 0) >= Math.round(budgetUsd * 1_000_000);
-}
-
 /** Campos de consumo da execução (somados a tentativas anteriores). */
 function usageUpdate(
   agent: AgentRuntime | null,
@@ -568,7 +734,7 @@ function readMemory(conversationId: string, stored: string | null, keyring: Keyr
 async function loadAgentConversation(
   db: DbClient,
   conversationId: string,
-  inboundMessageId: string | null,
+  run: { id: string; inboundMessageId: string } | null,
   keyring: Keyring | null,
   historyLimit: number,
   timeZone: string,
@@ -583,34 +749,28 @@ async function loadAgentConversation(
     .reverse()
     .map((message) => ({ ...message, text: openText(message.body, messageContext(conversationId), keyring) ?? "" }))
     .filter((message) => message.text && message.text !== UNREADABLE_TEXT);
-  let upToTrigger = chronological;
-  let start = chronological.length;
-  if (inboundMessageId) {
-    const triggerIndex = chronological.findIndex((message) => message.id === inboundMessageId);
-    if (triggerIndex >= 0) upToTrigger = chronological.slice(0, triggerIndex + 1);
-    start = upToTrigger.length;
-    while (start > 0 && upToTrigger[start - 1]!.direction === "INBOUND") start -= 1;
-  }
-  const unanswered = inboundMessageId ? upToTrigger.slice(start).slice(-5) : [];
-  const history: AgentHistoryMessage[] = upToTrigger
-    .slice(0, start)
-    .slice(-historyLimit)
-    .map((message) => ({
-      from:
-        message.direction === "INBOUND"
-          ? "contact"
-          : message.origin === "ASSISTANT"
-            ? "assistant"
-            : message.origin === "STAFF"
-              ? "team"
-              : "automatic",
-      text: maskSensitiveText(message.text).slice(0, 800),
-      timeLabel: formatShortDateTime(message.createdAt, timeZone),
-    }));
+  const triggerId = run?.inboundMessageId || null;
+  const { history, unanswered } = splitConversation(chronological, {
+    triggerId,
+    handled: run && triggerId ? await handledUpTo(db, conversationId, run.id, triggerId) : null,
+  });
   return {
     text: unanswered.map((message) => message.text).join("\n").trim(),
     maskedMessages: unanswered.map((message) => maskSensitiveText(message.text).slice(0, 2000)),
-    history,
+    history: history.slice(-historyLimit).map(
+      (message): AgentHistoryMessage => ({
+        from:
+          message.direction === "INBOUND"
+            ? "contact"
+            : message.origin === "ASSISTANT"
+              ? "assistant"
+              : message.origin === "STAFF"
+                ? "team"
+                : "automatic",
+        text: maskSensitiveText(message.text).slice(0, 800),
+        timeLabel: formatShortDateTime(message.createdAt, timeZone),
+      }),
+    ),
   };
 }
 
@@ -649,19 +809,30 @@ async function buildAgentInput(
     mode: "ASSISTANT" | "HUMAN";
     ports?: AgentPorts;
     followUpHoursSilent?: number;
+    /** Mídias recebidas junto com o texto (o modelo não vê o conteúdo). */
+    media?: InboundMedia[];
   },
 ): Promise<Parameters<typeof runAgentTurn>[0]> {
   const { conversation, config, contact, now, today } = ctx;
   const loaded = await loadAgentConversation(
     db,
     conversation.id,
-    ctx.run?.inboundMessageId ?? null,
+    ctx.run,
     deps.keyring,
     config.agent.historyMessages,
     deps.timeZone,
   );
-  const owner = conversation.patientId ? { patientId: conversation.patientId } : conversation.leadId ? { leadId: conversation.leadId } : null;
-  const [upcoming, returns, lastVisit, bookingProcedure, passages] = await Promise.all([
+  // Telefone de mais de um paciente: não dá para saber quem escreve, então nada
+  // da agenda, dos retornos ou do histórico de atendimento de ninguém entra no contexto.
+  const owner = contact.ambiguous
+    ? null
+    : conversation.patientId
+      ? { patientId: conversation.patientId }
+      : conversation.leadId
+        ? { leadId: conversation.leadId }
+        : null;
+  const patientId = contact.ambiguous ? null : conversation.patientId;
+  const [upcoming, returns, lastVisit, bookingProcedure, passages, staff] = await Promise.all([
     owner
       ? db.appointment.findMany({
           where: { ...owner, status: { in: ["SCHEDULED", "CONFIRMED"] }, startsAt: { gt: now } },
@@ -670,10 +841,10 @@ async function buildAgentInput(
           select: { id: true, startsAt: true, endsAt: true, professionalId: true, procedure: { select: { name: true } } },
         })
       : Promise.resolve([]),
-    loadPendingReturns(db, conversation.patientId, today),
-    conversation.patientId
+    loadPendingReturns(db, patientId, today),
+    patientId
       ? db.appointment.findFirst({
-          where: { patientId: conversation.patientId, status: "COMPLETED" },
+          where: { patientId, status: "COMPLETED" },
           orderBy: { startsAt: "desc" },
           select: { startsAt: true },
         })
@@ -684,12 +855,17 @@ async function buildAgentInput(
     loadPublishedPassages(db).then((all) =>
       selectPassages([...loaded.maskedMessages, ...loaded.history.slice(-2).map((message) => message.text)].join("\n"), all).slice(0, 8),
     ),
+    db.user.findMany({ where: { isActive: true, id: { not: ASSISTANT_USER_ID } }, select: { name: true } }),
   ]);
+  // A resposta não pode se apresentar como alguém da equipe. Se a assistente
+  // tiver o mesmo nome de alguém, esse nome continua liberado para ela.
+  const assistantFirstName = normalizeText(config.assistantName).split(" ")[0] ?? "";
+  const staffNames = staff.map((user) => user.name).filter((name) => normalizeText(name).split(" ")[0] !== assistantFirstName);
 
   const appointments: AppointmentOption[] = upcoming.map((appointment) => toAppointmentOption(appointment, deps.timeZone));
   const profile: AgentContactProfile & { ambiguous: boolean } = {
     kind: contact.kind,
-    firstName: contact.firstName,
+    firstName: contact.ambiguous ? null : contact.firstName,
     leadStage: !conversation.patient && conversation.lead ? LEAD_STATUS_LABELS[conversation.lead.status] : null,
     interest: conversation.lead?.interest ?? null,
     remindersConsent: contact.remindersConsent,
@@ -719,7 +895,40 @@ async function buildAgentInput(
     returns,
     bookingProcedure: bookingProcedure?.name ?? null,
     followUpHoursSilent: ctx.followUpHoursSilent,
+    staffNames,
+    contactMedia: ctx.media?.map((type) => MEDIA_LABELS[type].toLowerCase()) ?? [],
   };
+}
+
+/** Tarefa para a equipe ver a mídia (uma por conversa enquanto aberta; urgência eleva a prioridade). */
+async function notifyTeamAboutMedia(db: DbClient, conversationId: string, contact: ContactContext, media: InboundMedia[]) {
+  const visual = media.some((type) => type === "IMAGE" || type === "VIDEO");
+  const urgent = visual && contact.kind === "patient";
+  const kinds = [...new Set(media.map((type) => MEDIA_LABELS[type].toLowerCase()))].join(", ");
+  const who = contact.ambiguous ? "contato" : (contact.firstName ?? "contato");
+  await openTask(db, {
+    kind: "HANDOFF",
+    title: `${urgent ? "URGENTE — " : ""}Ver ${kinds} de ${who} no WhatsApp`,
+    details: [
+      `O contato enviou ${kinds}. O assistente não abre esse conteúdo e pediu para a pessoa escrever.`,
+      urgent ? "É paciente da clínica: a imagem pode ser de uma reação a um procedimento." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    urgent,
+    conversationId,
+    dedupeKey: `media:${conversationId}`,
+  });
+}
+
+/**
+ * Mais de um paciente ativo com este telefone (com ou sem o nono dígito):
+ * não dá para saber quem está escrevendo.
+ */
+async function isSharedPhone(db: DbClient, conversation: { patientId: string | null; contactPhone: string }): Promise<boolean> {
+  if (!conversation.patientId) return false;
+  const count = await db.patient.count({ where: { phone: { in: phoneVariants(conversation.contactPhone) }, isActive: true } });
+  return count > 1;
 }
 
 function toAppointmentOption(
@@ -735,6 +944,7 @@ function toAppointmentOption(
     time,
     professionalId: appointment.professionalId,
     durationMinutes: Math.round((appointment.endsAt.getTime() - appointment.startsAt.getTime()) / 60_000),
+    startsAt: appointment.startsAt.toISOString(),
   };
 }
 
@@ -782,10 +992,10 @@ async function executeFollowUp(db: DbClient, deps: AssistantDependencies, run: F
       assistantMemory: true,
       patientId: true,
       leadId: true,
-      patient: { select: { id: true, fullName: true, preferredName: true, whatsappOptIn: true, marketingOptIn: true } },
-      lead: { select: { id: true, name: true, whatsappOptIn: true, status: true, interest: true } },
+      patient: { select: { id: true, fullName: true, preferredName: true, whatsappOptIn: true, marketingOptIn: true, phone: true } },
+      lead: { select: { id: true, name: true, whatsappOptIn: true, status: true, interest: true, phone: true, patientId: true } },
     },
-  });
+  }).then(withVerifiedContactLinks);
   const contact: ContactContext = {
     kind: conversation.patient ? "patient" : conversation.lead ? "lead" : "unknown",
     firstName: conversation.patient
@@ -793,7 +1003,7 @@ async function executeFollowUp(db: DbClient, deps: AssistantDependencies, run: F
       : conversation.lead
         ? firstName(conversation.lead.name)
         : null,
-    ambiguous: false,
+    ambiguous: await isSharedPhone(db, conversation),
     remindersConsent: Boolean(conversation.patient?.whatsappOptIn ?? conversation.lead?.whatsappOptIn),
     optedOut: Boolean(conversation.optedOutAt),
   };
@@ -960,9 +1170,33 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
     return upcomingCache;
   }
 
+  /**
+   * Nova tentativa do mesmo turno (falha temporária da IA depois de gravar): a
+   * anotação já feita por esta execução não se repete na linha do tempo do lead.
+   * (A data de criação da execução e a das anotações vêm do mesmo relógio, o do banco.)
+   */
+  async function recordedInThisRun(where: Prisma.InteractionWhereInput): Promise<boolean> {
+    const run = await db.assistantRun.findUnique({ where: { id: ctx.run.id }, select: { createdAt: true } });
+    if (!run) return false;
+    const found = await db.interaction.findFirst({ where: { ...where, authorId: actor.id, createdAt: { gte: run.createdAt } }, select: { id: true } });
+    return found !== null;
+  }
+
   /** O assistente só age sobre agendamentos do próprio contato. */
   async function ownsAppointment(appointmentId: string) {
     return (await listUpcoming()).some((item) => item.id === appointmentId);
+  }
+
+  /**
+   * Turno repetido depois de a ação já ter sido gravada (processo cortado entre
+   * gravar o agendamento e salvar o estado da conversa): a confirmação chega de
+   * novo com a mesma ação pendente. O que já está feito conta como concluído —
+   * sem agendar duas vezes nem responder "horário ocupado" pelo próprio horário.
+   */
+  async function ownerAppointment(appointmentId: string) {
+    const owner = subject();
+    if (!owner) return null;
+    return db.appointment.findFirst({ where: { id: appointmentId, ...owner }, select: { status: true, startsAt: true } });
   }
 
   function toPortResult(error: unknown): PortResult {
@@ -1122,6 +1356,13 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
       // O retorno só pode ser de um paciente deste contato (o serviço confere de novo).
       const returnId = options?.returnId && owner.patientId ? options.returnId : undefined;
       const startsAt = new Date(slot.startsAt);
+      const alreadyBooked = await db.appointment.findFirst({
+        where: { ...owner, professionalId: slot.professionalId, startsAt, status: { in: ["SCHEDULED", "CONFIRMED"] } },
+        select: { id: true },
+      });
+      if (alreadyBooked) return { ok: true };
+      // A clínica pode ter desligado o agendamento entre a proposta e o "sim".
+      if (!config.booking.enabled) return { ok: false, reason: "unavailable" };
       if (startsAt.getTime() < now.getTime() + config.booking.minNoticeHours * 60 * 60_000) {
         return { ok: false, reason: "conflict" };
       }
@@ -1154,6 +1395,13 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
     listUpcomingAppointments: listUpcoming,
 
     async reschedule(appointmentId, slot) {
+      const existing = await ownerAppointment(appointmentId);
+      if (existing && ["SCHEDULED", "CONFIRMED"].includes(existing.status) && existing.startsAt.getTime() === new Date(slot.startsAt).getTime()) {
+        return { ok: true };
+      }
+      if (!config.booking.enabled) return { ok: false, reason: "unavailable" };
+      // Última trava: entre a proposta e a confirmação o horário pode ter ficado perto demais.
+      if (existing && tooLateToChange(existing.startsAt, now, config.booking.changeNoticeHours)) return { ok: false, reason: "too_late" };
       if (!(await ownsAppointment(appointmentId))) return { ok: false, reason: "error" };
       try {
         await rescheduleAppointment(
@@ -1176,6 +1424,9 @@ function buildPorts(db: DbClient, deps: AssistantDependencies, ctx: PortContext)
     },
 
     async cancelAppointment(appointmentId) {
+      const existing = await ownerAppointment(appointmentId);
+      if (existing?.status === "CANCELLED") return { ok: true };
+      if (existing && tooLateToChange(existing.startsAt, now, config.booking.changeNoticeHours)) return { ok: false, reason: "too_late" };
       if (!(await ownsAppointment(appointmentId))) return { ok: false, reason: "error" };
       try {
         await changeAppointmentStatus(
@@ -1330,6 +1581,8 @@ ${maskSensitiveText(summary)}` : reason).slice(0, 500),
     async addLeadNote(note) {
       const leadId = ctx.conversation.leadId;
       if (!leadId || ctx.conversation.patientId) return false;
+      const content = `Observação do assistente virtual: ${note}`.slice(0, 2000);
+      if (await recordedInThisRun({ leadId, type: "NOTE", content })) return true;
       await addLeadInteraction(
         db,
         actor,
@@ -1337,7 +1590,7 @@ ${maskSensitiveText(summary)}` : reason).slice(0, 500),
         {
           type: "NOTE",
           direction: undefined,
-          content: `Observação do assistente virtual: ${note}`.slice(0, 2000),
+          content,
           occurredDate: undefined,
           occurredTime: undefined,
           nextActionDate: undefined,
@@ -1352,6 +1605,10 @@ ${maskSensitiveText(summary)}` : reason).slice(0, 500),
     async registerOpportunity({ nextStep, interest, summary }) {
       const leadId = ctx.conversation.leadId;
       if (!leadId) return false;
+      // O resumo é reescrito pela IA a cada tentativa: a marca é o início fixo do texto.
+      if (await recordedInThisRun({ leadId, type: "WHATSAPP", content: { startsWith: "Atendimento pelo assistente virtual (WhatsApp)." } })) {
+        return true;
+      }
       const stepLabel = { schedule: "quer agendar", team_contact: "pediu contato da equipe", thinking: "ficou de pensar" }[nextStep];
       // Interação de WhatsApp: o lead passa de "Novo" para "Em atendimento".
       await addLeadInteraction(

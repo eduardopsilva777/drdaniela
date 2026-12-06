@@ -20,6 +20,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { hasPermission } from "@/lib/auth/permissions";
+import { formatDays } from "@/lib/format";
 import { formatBRL } from "@/lib/money";
 import { checkPermission, requireUser } from "@/server/auth/dal";
 import { listProcedures } from "@/server/queries/catalog";
@@ -130,7 +131,7 @@ async function ProceduresTable({ searchParams }: { searchParams: PageProps<"/pro
                   </TableCell>
                   <TableCell className="align-top tabular-nums">
                     {procedure.suggestedReturnDays !== null ? (
-                      `${procedure.suggestedReturnDays} dias`
+                      formatDays(procedure.suggestedReturnDays)
                     ) : (
                       <span className="text-muted-foreground">Não definido</span>
                     )}
@@ -147,7 +148,7 @@ async function ProceduresTable({ searchParams }: { searchParams: PageProps<"/pro
                         <ProcedureFormDialog
                           procedure={procedure}
                           trigger={
-                            <Button variant="ghost" size="sm">
+                            <Button variant="ghost" size="sm" aria-label={`Editar ${procedure.name}`}>
                               Editar
                             </Button>
                           }

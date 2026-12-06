@@ -21,12 +21,16 @@ import { PageContainer, PageHeader, Panel } from "@/components/layout/page";
 import { StatusBadge } from "@/components/ui-kit/status-badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { hasPermission } from "@/lib/auth/permissions";
+import { hasPermission, type Permission } from "@/lib/auth/permissions";
 import { startOfMonthKey, todayKey, zonedDateTime } from "@/lib/datetime";
 import { formatShortDateTime } from "@/lib/format";
 import {
   ASSISTANT_OUTCOME_LABELS,
   ASSISTANT_OUTCOME_TONES,
+  ASSISTANT_RUN_STATUS_LABELS,
+  assistantEngineLabel,
+  assistantFlagLabel,
+  assistantIntentLabel,
   CONSENT_PURPOSE_LABELS,
   CONSENT_SOURCE_LABELS,
   KNOWLEDGE_CATEGORY_LABELS,
@@ -47,7 +51,7 @@ import { cn } from "@/lib/utils";
 import { assistantFiltersSchema, type AssistantFilters, type AssistantTab } from "@/lib/validation/assistant";
 import type { KnowledgeCategory } from "@/generated/prisma/enums";
 import { getAssistantEngineStatus } from "@/server/assistant/runtime";
-import { checkPermission } from "@/server/auth/dal";
+import { checkPermission, requireUser } from "@/server/auth/dal";
 import type { SessionUser } from "@/server/auth/session-store";
 import { getDb } from "@/server/db";
 import { getServerEnv } from "@/server/env";
@@ -69,15 +73,30 @@ export const metadata: Metadata = { title: "Assistente virtual" };
 
 type SearchParams = PageProps<"/assistente">["searchParams"];
 
-const TABS: Array<{ value: AssistantTab; label: string }> = [
-  { value: "visao-geral", label: "Visão geral" },
-  { value: "conhecimento", label: "Base de conhecimento" },
-  { value: "pendencias", label: "Perguntas sem resposta" },
-  { value: "configuracoes", label: "Configurações" },
-  { value: "modelos", label: "Modelos da Meta" },
-  { value: "consentimentos", label: "Consentimentos" },
-  { value: "registros", label: "Registros" },
+const TABS: Array<{ value: AssistantTab; label: string; permission: Permission }> = [
+  { value: "visao-geral", label: "Visão geral", permission: "assistant:monitor" },
+  { value: "conhecimento", label: "Base de conhecimento", permission: "knowledge:read" },
+  { value: "pendencias", label: "Perguntas sem resposta", permission: "knowledge:read" },
+  { value: "configuracoes", label: "Configurações", permission: "knowledge:read" },
+  { value: "modelos", label: "Modelos da Meta", permission: "whatsapp:read" },
+  { value: "consentimentos", label: "Consentimentos", permission: "whatsapp:read" },
+  { value: "registros", label: "Registros", permission: "assistant:monitor" },
 ];
+
+/**
+ * Abas que o perfil pode ver e a aba aberta. Sem `aba` no endereço, abre a
+ * primeira permitida: a recepção entra pelo menu e não vê a visão geral.
+ */
+async function resolveTabs(searchParams: SearchParams) {
+  const filters = assistantFiltersSchema.parse(await searchParams);
+  const user = await requireUser();
+  const visible = TABS.filter((tab) => hasPermission(user.role, tab.permission));
+  const current =
+    filters.aba === "visao-geral" && visible[0] && !visible.some((tab) => tab.value === "visao-geral")
+      ? visible[0].value
+      : filters.aba;
+  return { filters: { ...filters, aba: current }, visible };
+}
 
 export default function AssistantPage(props: PageProps<"/assistente">) {
   return (
@@ -97,11 +116,11 @@ export default function AssistantPage(props: PageProps<"/assistente">) {
 }
 
 async function TabsNav({ searchParams }: { searchParams: SearchParams }) {
-  const filters = assistantFiltersSchema.parse(await searchParams);
+  const { filters, visible } = await resolveTabs(searchParams);
   return (
     <nav aria-label="Seções do assistente" className="mb-6 overflow-x-auto">
       <ul className="flex min-w-max gap-1 border-b border-border">
-        {TABS.map((tab) => (
+        {visible.map((tab) => (
           <li key={tab.value}>
             <Link
               href={tab.value === "visao-geral" ? "/assistente" : `/assistente?aba=${tab.value}`}
@@ -121,15 +140,8 @@ async function TabsNav({ searchParams }: { searchParams: SearchParams }) {
 }
 
 async function AssistantContent({ searchParams }: { searchParams: SearchParams }) {
-  const filters = assistantFiltersSchema.parse(await searchParams);
-  const permission =
-    filters.aba === "visao-geral" || filters.aba === "registros"
-      ? "assistant:monitor"
-      : filters.aba === "configuracoes"
-        ? "knowledge:read"
-        : filters.aba === "modelos" || filters.aba === "consentimentos"
-          ? "whatsapp:read"
-          : "knowledge:read";
+  const { filters } = await resolveTabs(searchParams);
+  const permission = TABS.find((tab) => tab.value === filters.aba)?.permission ?? "assistant:monitor";
   const { user, allowed } = await checkPermission(permission);
   if (!allowed) return <AccessDenied resource="esta seção do assistente" />;
 
@@ -215,7 +227,7 @@ const TOOL_LABELS: Record<string, string> = {
 async function AiUsageSection({ periodDays }: { periodDays: number }) {
   const env = getServerEnv();
   const monthStart = zonedDateTime(startOfMonthKey(todayKey(env.APP_TIMEZONE)), "00:00", env.APP_TIMEZONE);
-  const [usage, config] = await Promise.all([getAiUsageOverview(periodDays, monthStart), getAssistantConfig(getDb())]);
+  const [usage, config] = await Promise.all([getAiUsageOverview(periodDays, monthStart), getAssistantConfig((await getDb()))]);
   const budgetMicros = Math.round(config.agent.monthlyBudgetUsd * 1_000_000);
   const followUpsSent = usage.followUps.COMPLETED ?? 0;
   const followUpsSkipped = usage.followUps.SKIPPED ?? 0;
@@ -349,7 +361,7 @@ async function OverviewTab({ filters }: { filters: AssistantFilters }) {
         </dl>
       </section>
 
-      {engine.provider === "anthropic" ? <AiUsageSection periodDays={overview.periodDays} /> : null}
+      {engine.provider === "anthropic" || engine.provider === "workers_ai" ? <AiUsageSection periodDays={overview.periodDays} /> : null}
 
       <section aria-labelledby="metrics-returns" className="space-y-3">
         <h2 id="metrics-returns" className="text-sm font-semibold text-foreground">
@@ -454,7 +466,7 @@ async function KnowledgeTab({ filters, user }: { filters: AssistantFilters; user
                       </div>
                       <p className="line-clamp-3 whitespace-pre-line text-sm text-foreground/85">{(published ?? shown).content}</p>
                       <div className="flex flex-wrap gap-1">
-                        <KnowledgeHistoryDialog entryId={entry.id} title={shown.title} canApprove={canApprove} canWrite={canWrite} />
+                        <KnowledgeHistoryDialog entryId={entry.id} title={shown.title} canApprove={canApprove} canWrite={canWrite} timeZone={timeZone} />
                         {canWrite && !entry.isArchived ? (
                           <KnowledgeEntryDialog
                             procedures={procedureOptions}
@@ -567,7 +579,7 @@ async function GapsTab({ filters, user }: { filters: AssistantFilters; user: Ses
 // -----------------------------------------------------------------------------
 
 async function SettingsTab({ user }: { user: SessionUser }) {
-  const db = getDb();
+  const db = await getDb();
   const [config, meta, procedures, professionals] = await Promise.all([
     getAssistantConfig(db),
     getAssistantSettingsMeta(db),
@@ -598,6 +610,7 @@ async function SettingsTab({ user }: { user: SessionUser }) {
 
 function settingsEngineOf(env: ReturnType<typeof getServerEnv>): "agent" | "guided" | "rules" | "disabled" {
   if (env.AI_PROVIDER === "anthropic") return env.AI_ENGINE;
+  if (env.AI_PROVIDER === "workers_ai") return "agent";
   return env.AI_PROVIDER;
 }
 
@@ -778,13 +791,13 @@ async function LogsTab() {
                       {contact}
                     </Link>
                     <p className="text-xs text-muted-foreground">
-                      {formatShortDateTime(run.createdAt, timeZone)} · {run.engine ?? "—"}
-                      {run.intent ? ` · intenção: ${run.intent}` : ""}
+                      {formatShortDateTime(run.createdAt, timeZone)} · {assistantEngineLabel(run.engine)}
+                      {run.intent ? ` · assunto: ${assistantIntentLabel(run.intent)}` : ""}
                       {run.latencyMs !== null ? ` · ${(run.latencyMs / 1000).toFixed(1).replace(".", ",")} s` : ""}
                       {run.attempts > 1 ? ` · ${run.attempts} tentativas` : ""}
                       {run.kind === "FOLLOW_UP" ? " · acompanhamento" : ""}
                       {run.modelCalls > 0 ? ` · ${run.modelCalls} chamada(s) · ${formatUsd(run.costMicros)}` : ""}
-                      {run.flags.length ? ` · ${run.flags.join(", ")}` : ""}
+                      {run.flags.length ? ` · ${run.flags.map(assistantFlagLabel).join(", ")}` : ""}
                     </p>
                     {run.toolCalls.length ? (
                       <p className="text-xs text-muted-foreground">
@@ -796,7 +809,7 @@ async function LogsTab() {
                   {run.outcome ? (
                     <StatusBadge tone={ASSISTANT_OUTCOME_TONES[run.outcome]} label={ASSISTANT_OUTCOME_LABELS[run.outcome]} />
                   ) : (
-                    <StatusBadge tone="muted" label={run.status === "PENDING" ? "Na fila" : run.status === "PROCESSING" ? "Processando" : run.status} />
+                    <StatusBadge tone="muted" label={ASSISTANT_RUN_STATUS_LABELS[run.status]} />
                   )}
                 </li>
               );

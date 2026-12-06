@@ -12,17 +12,19 @@ import { parseArgs } from "node:util";
 
 import { loadEnvConfig } from "@next/env";
 
-import { createPrismaClient } from "../src/server/db/prisma";
+import { openScriptDb } from "./lib/clinic-db";
 import { RETENTION_POLICY, runRetention } from "../src/server/maintenance/retention";
 
 loadEnvConfig(process.cwd(), process.env.NODE_ENV !== "production", { info: () => {}, error: console.error });
 
 async function main() {
-  const { values } = parseArgs({ options: { apply: { type: "boolean", default: false } }, strict: true });
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error("DATABASE_URL não definida.");
+  const { values } = parseArgs({
+    options: { apply: { type: "boolean", default: false }, clinic: { type: "string" } },
+    strict: true,
+  });
 
-  const db = createPrismaClient(databaseUrl);
+  const { db, label } = await openScriptDb(values.clinic);
+  console.log(`Clínica: ${label}`);
   try {
     const report = await runRetention(db, { apply: values.apply ?? false });
     const verb = report.apply ? "Apagados" : "Seriam apagados";

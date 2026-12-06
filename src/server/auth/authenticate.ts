@@ -4,7 +4,7 @@ import { normalizeEmail } from "@/lib/validation/auth";
 import { recordAudit } from "@/server/audit";
 import type { DbClient } from "@/server/db/prisma";
 
-import { checkLoginThrottle, recordLoginAttempt, type LoginThrottlePolicy } from "./login-throttle";
+import { markLoginAttemptSucceeded, reserveLoginAttempt, type LoginThrottlePolicy } from "./login-throttle";
 import {
   burnPasswordVerification,
   hashPassword,
@@ -48,7 +48,8 @@ export async function authenticateWithPassword(
   const email = normalizeEmail(input.email);
   const { ipAddress, userAgent } = input;
 
-  const decision = await checkLoginThrottle(db, { email, ipAddress }, policies.throttle, now);
+  // Checagem do limite e registro da tentativa sob trava por e-mail (ver login-throttle).
+  const decision = await reserveLoginAttempt(db, { email, ipAddress }, policies.throttle, now);
   if (!decision.allowed) {
     await recordAudit(db, {
       action: "auth.login.blocked",
@@ -79,17 +80,15 @@ export async function authenticateWithPassword(
         : !passwordMatches
           ? "wrong_password"
           : "inactive_user";
-    await db.$transaction(async (tx) => {
-      await recordLoginAttempt(tx, { email, ipAddress, success: false }, now);
-      await recordAudit(tx, {
-        actorId: user?.id ?? null,
-        action: "auth.login.failure",
-        entityType: user ? "user" : null,
-        entityId: user?.id ?? null,
-        metadata: { reason },
-        ipAddress,
-        userAgent,
-      });
+    // A tentativa já foi gravada como falha na reserva.
+    await recordAudit(db, {
+      actorId: user?.id ?? null,
+      action: "auth.login.failure",
+      entityType: user ? "user" : null,
+      entityId: user?.id ?? null,
+      metadata: { reason },
+      ipAddress,
+      userAgent,
     });
     return { ok: false, reason: "invalid_credentials" };
   }
@@ -99,7 +98,7 @@ export async function authenticateWithPassword(
     : null;
 
   const session = await db.$transaction(async (tx) => {
-    await recordLoginAttempt(tx, { email, ipAddress, success: true }, now);
+    await markLoginAttemptSucceeded(tx, decision.attemptId);
     await tx.user.update({
       where: { id: user.id },
       data: { lastLoginAt: now, ...(upgradedHash ? { passwordHash: upgradedHash } : {}) },

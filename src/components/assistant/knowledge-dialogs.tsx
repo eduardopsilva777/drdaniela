@@ -23,9 +23,12 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { KnowledgeCategory, KnowledgeVersionStatus } from "@/generated/prisma/enums";
 import { useAction } from "@/hooks/use-action";
+import { useDialogAction } from "@/hooks/use-dialog-action";
 import { useResetOnHide } from "@/hooks/use-reset-on-hide";
 import { firstFieldError } from "@/lib/action-result";
 import {
+  assistantEngineLabel,
+  assistantIntentLabel,
   KNOWLEDGE_CATEGORY_LABELS,
   KNOWLEDGE_VERSION_STATUS_LABELS,
   KNOWLEDGE_VERSION_STATUS_TONES,
@@ -71,21 +74,13 @@ export function KnowledgeEntryDialog({
   procedures: SelectOption[];
   trigger: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
   const action = saveKnowledgeEntryAction.bind(null, entry?.id ?? null);
-  const { run, pending, fieldErrors, reset } = useAction(action, { onSuccess: () => setOpen(false) });
-  useResetOnHide(() => setOpen(false));
+  const { open, setOpen, run, pending, fieldErrors } = useDialogAction(action);
   const error = (field: string) => firstFieldError(fieldErrors, field);
   const prefix = entry ? `knowledge-${entry.id}` : gap ? `knowledge-gap-${gap.id}` : "knowledge-new";
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) reset();
-      }}
-    >
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
@@ -127,6 +122,7 @@ export function KnowledgeEntryDialog({
                 options={procedures}
                 placeholder="Nenhum"
                 emptyLabel="Nenhum"
+                invalid={Boolean(error("procedureId"))}
               />
             </FormField>
           </div>
@@ -199,8 +195,6 @@ interface VersionItem {
   reviewedBy: { name: string } | null;
 }
 
-const DATE = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
-
 function VersionReview({ version, canApprove, canWrite, onDone }: { version: VersionItem; canApprove: boolean; canWrite: boolean; onDone: () => void }) {
   const [note, setNote] = useState("");
   const approve = useAction(approveKnowledgeVersionAction, { onSuccess: onDone });
@@ -251,12 +245,17 @@ export function KnowledgeHistoryDialog({
   title,
   canApprove,
   canWrite,
+  timeZone,
 }: {
   entryId: string;
   title: string;
   canApprove: boolean;
   canWrite: boolean;
+  /** Fuso da clínica (APP_TIMEZONE), vindo do servidor. */
+  timeZone: string;
 }) {
+  const formatDate = (iso: string) =>
+    new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone }).format(new Date(iso));
   const [open, setOpen] = useState(false);
   const [versions, setVersions] = useState<VersionItem[] | null>(null);
   const [loading, startLoading] = useTransition();
@@ -304,12 +303,12 @@ export function KnowledgeHistoryDialog({
               <p className="mt-1 whitespace-pre-line text-sm text-foreground/85">{version.content}</p>
               {version.keywords ? <p className="mt-1 text-xs text-muted-foreground">Palavras-chave: {version.keywords}</p> : null}
               <p className="mt-2 text-xs text-muted-foreground">
-                {version.author.name} · {DATE.format(new Date(version.createdAt))}
+                {version.author.name} · {formatDate(version.createdAt)}
                 {version.changeNote ? ` · motivo: ${version.changeNote}` : ""}
               </p>
               {version.reviewedBy && version.reviewedAt ? (
                 <p className="text-xs text-muted-foreground">
-                  Revisada por {version.reviewedBy.name} em {DATE.format(new Date(version.reviewedAt))}
+                  Revisada por {version.reviewedBy.name} em {formatDate(version.reviewedAt)}
                   {version.reviewNote ? ` — ${version.reviewNote}` : ""}
                 </p>
               ) : null}
@@ -373,13 +372,17 @@ const GUARD_REASONS: Record<string, string> = {
   markdown: "usou formatação que o WhatsApp não exibe",
   false_completion: "deu como feita uma ação que o sistema não concluiu",
   guarantee: "prometeu resultado",
+  installments: "citou parcelamento sem fonte",
+  offer: "citou desconto, brinde ou promoção sem fonte",
+  clinical_advice: "deu orientação de saúde sem fonte",
   repetition: "repetiu a mensagem anterior",
 };
 
 /** Teste de perguntas antes de publicar: mesmo motor e mesma checagem do atendimento, sem enviar nada. */
 export function KnowledgeTestPanel() {
   const [result, setResult] = useState<KnowledgeTestResult | null>(null);
-  const { run, pending } = useAction(testKnowledgeQuestionAction, { successMessage: false, onSuccess: setResult });
+  const { run, pending, fieldErrors } = useAction(testKnowledgeQuestionAction, { successMessage: false, onSuccess: setResult });
+  const questionError = firstFieldError(fieldErrors, "question");
   return (
     <div className="space-y-4">
       <form
@@ -390,8 +393,19 @@ export function KnowledgeTestPanel() {
           run(new FormData(event.currentTarget));
         }}
       >
-        <FormField label="Pergunta de teste" htmlFor="knowledge-test-question" description="Escreva como um contato escreveria. Não use dados de pacientes.">
-          <Textarea id="knowledge-test-question" name="question" rows={2} maxLength={500} placeholder="Ex.: quanto custa a avaliação?" />
+        <FormField
+          label="Pergunta de teste"
+          htmlFor="knowledge-test-question"
+          error={questionError}
+          description="Escreva como um contato escreveria. Não use dados de pacientes."
+        >
+          <Textarea
+            {...fieldAria("knowledge-test-question", questionError, true)}
+            name="question"
+            rows={2}
+            maxLength={500}
+            placeholder="Ex.: quanto custa a avaliação?"
+          />
         </FormField>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <label className="flex items-center gap-2 text-sm text-foreground">
@@ -407,7 +421,8 @@ export function KnowledgeTestPanel() {
       {result ? (
         <div className="space-y-2 rounded-xl border border-border bg-muted/30 p-4 text-sm" aria-live="polite">
           <p className="text-xs text-muted-foreground">
-            Motor: {result.engine} · intenção: {result.intent} · {result.considered} entrada(s) consultada(s)
+            {assistantEngineLabel(result.engine)} · assunto: {assistantIntentLabel(result.intent)} · {result.considered}{" "}
+            {result.considered === 1 ? "entrada consultada" : "entradas consultadas"}
           </p>
           {result.clinical || result.urgent || result.wantsHuman ? (
             <p className="flex items-center gap-2 text-warning">

@@ -22,9 +22,9 @@ describe("formatação no fuso da clínica", () => {
   });
 
   it("extrai primeiro nome e iniciais ignorando títulos e preposições", () => {
-    expect(firstName("Dra. Daniela Zilioli")).toBe("Daniela");
+    expect(firstName("Dra. Paula Souza")).toBe("Paula");
     expect(firstName("Rafaela")).toBe("Rafaela");
-    expect(initials("Dra. Daniela Zilioli")).toBe("DZ");
+    expect(initials("Dra. Paula Souza")).toBe("PS");
     expect(initials("Maria da Silva")).toBe("MS");
     expect(initials("Helena")).toBe("H");
   });

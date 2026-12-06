@@ -7,7 +7,8 @@ import type { ActionResult } from "@/lib/action-result";
 import { formDataToObject, uuidSchema } from "@/lib/validation/common";
 import { passwordChangeSchema, staffInputSchema, staffUpdateSchema } from "@/lib/validation/users";
 import { getCurrentSession } from "@/server/auth/dal";
-import { getLoginThrottlePolicy } from "@/server/auth/policy";
+import { setSessionCookie } from "@/server/auth/cookies";
+import { getLoginThrottlePolicy, getSessionPolicy } from "@/server/auth/policy";
 import { getDb } from "@/server/db";
 import { getRequestMeta } from "@/server/request-meta";
 import {
@@ -70,14 +71,13 @@ export async function changeOwnPasswordAction(formData: FormData): Promise<Actio
   try {
     const input = passwordChangeSchema.parse(formDataToObject(formData));
     const meta = await getRequestMeta();
-    await changeOwnPassword(
-      getDb(),
+    const rotated = await changeOwnPassword(
+      await getDb(),
       { id: session.user.id, name: session.user.name, role: session.user.role, ...meta },
       { currentPassword: input.currentPassword, newPassword: input.newPassword },
-      session.sessionId,
-      new Date(),
-      getLoginThrottlePolicy(),
+      { sessionPolicy: getSessionPolicy(), throttle: getLoginThrottlePolicy() },
     );
+    await setSessionCookie(rotated.token, rotated.expiresAt);
   } catch (error) {
     return toFailure(error);
   }

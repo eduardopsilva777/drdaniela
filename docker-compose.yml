@@ -1,6 +1,6 @@
 # Banco de dados PostgreSQL para DESENVOLVIMENTO LOCAL.
 # Não use estas credenciais em produção.
-name: crm-dra-daniela
+name: clinni
 
 services:
   db:

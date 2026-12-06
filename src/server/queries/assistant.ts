@@ -19,7 +19,7 @@ const DAY = 24 * 60 * 60 * 1000;
 // -----------------------------------------------------------------------------
 
 async function medianResponseSeconds(from: Date): Promise<{ assistant: number | null; team: number | null }> {
-  const rows = await getDb().$queryRaw<Array<{ responder: string; median: number | null; turns: bigint }>>`
+  const rows = await (await getDb()).$queryRaw<Array<{ responder: string; median: number | null; turns: bigint }>>`
     WITH ordered AS (
       SELECT "id", "conversation_id", "direction", "created_at",
              LAG("direction") OVER (PARTITION BY "conversation_id" ORDER BY "created_at") AS "previous_direction"
@@ -54,7 +54,7 @@ async function medianResponseSeconds(from: Date): Promise<{ assistant: number | 
 
 export async function getAssistantOverview(periodDays: number) {
   await requirePermission("assistant:monitor");
-  const db = getDb();
+  const db = await getDb();
   const from = new Date(Date.now() - periodDays * DAY);
   const since = { gte: from };
 
@@ -135,7 +135,7 @@ export async function getAssistantOverview(periodDays: number) {
 
 export async function getAiUsageOverview(periodDays: number, monthStart: Date) {
   await requirePermission("assistant:monitor");
-  const db = getDb();
+  const db = await getDb();
   const from = new Date(Date.now() - periodDays * DAY);
   const withModel = { createdAt: { gte: from }, modelCalls: { gt: 0 } };
 
@@ -208,7 +208,7 @@ function knowledgeWhere(filters: AssistantFilters): Prisma.KnowledgeEntryWhereIn
 
 export async function listKnowledgeEntries(filters: AssistantFilters) {
   await requirePermission("knowledge:read");
-  const db = getDb();
+  const db = await getDb();
   const where = knowledgeWhere(filters);
   const [total, entries, pendingReview] = await Promise.all([
     db.knowledgeEntry.count({ where }),
@@ -249,7 +249,7 @@ export type KnowledgeListEntry = Awaited<ReturnType<typeof listKnowledgeEntries>
 
 export async function getKnowledgeHistory(entryId: string) {
   await requirePermission("knowledge:read");
-  return getDb().knowledgeEntryVersion.findMany({
+  return (await getDb()).knowledgeEntryVersion.findMany({
     where: { entryId },
     orderBy: { version: "desc" },
     select: {
@@ -271,7 +271,7 @@ export async function getKnowledgeHistory(entryId: string) {
 
 export async function listKnowledgeGaps(page: number) {
   await requirePermission("knowledge:read");
-  const db = getDb();
+  const db = await getDb();
   const keyring = getContentKeyring();
   const where: Prisma.KnowledgeGapWhereInput = { status: "OPEN" };
   const [total, gaps] = await Promise.all([
@@ -305,7 +305,7 @@ export async function listKnowledgeGaps(page: number) {
 
 export async function listMessageTemplates() {
   await requirePermission("whatsapp:read");
-  return getDb().messageTemplate.findMany({
+  return (await getDb()).messageTemplate.findMany({
     orderBy: [{ usage: "asc" }, { name: "asc" }],
     select: {
       id: true,
@@ -326,7 +326,7 @@ export async function listMessageTemplates() {
 
 export async function getConsentOverview(page: number) {
   await requirePermission("whatsapp:read");
-  const db = getDb();
+  const db = await getDb();
   const [optedOut, total, events] = await Promise.all([
     db.whatsAppConversation.findMany({
       where: { optedOutAt: { not: null } },
@@ -365,7 +365,7 @@ export async function getConsentOverview(page: number) {
 
 export async function getAutomationLogs() {
   await requirePermission("assistant:monitor");
-  const db = getDb();
+  const db = await getDb();
   const [runs, failedMessages, webhookErrors, failedReminders, pending] = await Promise.all([
     db.assistantRun.findMany({
       orderBy: { createdAt: "desc" },
@@ -448,7 +448,7 @@ export async function getAutomationLogs() {
 
 export async function listTasks(filters: TaskFilters) {
   await requirePermission("tasks:work");
-  const db = getDb();
+  const db = await getDb();
   const where: Prisma.StaffTaskWhereInput = {
     status: filters.situacao === "abertas" ? "OPEN" : { in: ["DONE", "CANCELLED"] },
     ...(filters.tipo ? { kind: filters.tipo } : {}),
@@ -488,7 +488,7 @@ export async function listTasks(filters: TaskFilters) {
 /** Para o painel inicial: tarefas abertas e conversas aguardando a equipe. */
 export async function getOpenWorkSummary() {
   await requirePermission("tasks:work");
-  const db = getDb();
+  const db = await getDb();
   const [openTasks, urgent, handoffs] = await Promise.all([
     db.staffTask.count({ where: { status: "OPEN" } }),
     db.staffTask.count({ where: { status: "OPEN", urgent: true } }),

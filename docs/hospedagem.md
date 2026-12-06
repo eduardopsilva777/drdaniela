@@ -1,10 +1,56 @@
 # Hospedagem — decisão de arquitetura
 
-Situação em 04/11/2026: o build convencional (`npm run build`) passa — TypeScript, geração das 23 rotas e Partial Prerendering. A publicação no Cloudflare Workers falhou durante o empacotamento do OpenNext. Este documento registra o que aconteceu, compara as três opções e recomenda uma.
+**Situação em 05/12/2026: a Clinni está no ar no Cloudflare Workers** (OpenNext), em modo de uma clínica só, em `https://clinni.eduardopereira-dev1.workers.dev`, com PostgreSQL no Supabase (São Paulo) via Hyperdrive. O passo a passo está em [Cloudflare Workers (em uso)](#cloudflare-workers-em-uso). A comparação abaixo continua valendo: Node.js convencional segue sendo o caminho mais simples se o Workers der trabalho.
 
-**Recomendação: Next.js em Node.js convencional (opção A) com PostgreSQL gerenciado.** Nenhuma migração foi feita: os arquivos do Cloudflare continuam no repositório, sem uso, até a clínica decidir.
+## Cloudflare Workers (em uso)
 
-## O que o deploy no Cloudflare alterou no repositório
+### Como está montado
+
+| Peça | O quê |
+| --- | --- |
+| Worker `clinni` | Servidor do OpenNext + agendador (`cloudflare/worker.mjs`). Cron Trigger a cada 5 min chama `/api/jobs/automation` com o `CRON_SECRET`. |
+| Banco | Supabase, projeto `clinni-sp` (sa-east-1), API de Dados desligada. O worker conecta pelo **Hyperdrive** (`HYPERDRIVE` no `wrangler.jsonc`); `src/server/db/index.ts` cria um cliente Prisma por requisição. |
+| Segredos | `DATA_ENCRYPTION_KEY` e `CRON_SECRET` no worker (`npm run cf:secrets`). Cópia da chave de cifragem no gerenciador de senhas do responsável. |
+| Configuração | `vars` do `wrangler.jsonc` (sem segredos). `DATABASE_URL` ali é só um marcador: a conexão real vem do Hyperdrive. |
+
+### Comandos
+
+| Comando | Quem roda | O que faz |
+| --- | --- | --- |
+| `npm run cf:setup` | Quem tem a senha do banco | Cria o Hyperdrive (grava o id no `wrangler.jsonc`), aplica as migrações e cria o primeiro administrador. A senha é pedida sem eco e nunca vai para arquivo. Ignora o `.env` local. |
+| `npm run cf:build` | Qualquer um (Docker) | Build + empacotamento de teste; mostra o tamanho do pacote. |
+| `npm run cf:deploy` | Quem tem login no Cloudflare (Docker) | Build + publicação. Usa o login do `npx wrangler login` desta máquina ou `CLOUDFLARE_API_TOKEN`. |
+| `npm run cf:secrets` | Responsável pela clínica | Cria `CRON_SECRET` e `DATA_ENCRYPTION_KEY` se faltarem. A chave aparece **uma vez**. Nunca troca uma chave existente (troca é com `npm run data:rotate-key`). |
+| `npm run cf:migrate` | Quem tem a senha do banco | Só aplica as migrações novas no Supabase (senha pedida sem eco). Rode **antes** do `cf:deploy` de uma versão que precise delas. |
+
+### O que o build do Cloudflare muda (só no contêiner)
+
+`scripts/cloudflare-build.sh` copia o projeto para um contêiner Linux e, **só ali**:
+
+1. **Prisma no formato do Workers** (`runtime = "cloudflare"`). No Node continua o padrão.
+2. **Motor de consultas do Prisma como pacote externo** (`@clinni/prisma-query-compiler`). Carregado pelo Turbopack, o `.wasm` fazia o rastreio abranger o projeto inteiro e o OpenNext embutia todo `.wasm` do `node_modules` (CLI do Prisma, PGlite…): 20 MiB comprimidos. Agora: ~4,7 MiB (limite do plano pago: 10 MiB; do gratuito: 3 MiB).
+3. **Argon2id (senhas) com WebAssembly pré-compilado** (`scripts/cloudflare-hash-wasm.mjs`). O hash-wasm compila o WebAssembly na hora, o que o Workers proíbe (todo login falhava). O build extrai os módulos `argon2` e `blake2b` para arquivos `.wasm` (pacote `@clinni/hash-wasm-modules`), que `cloudflare/worker.mjs` importa e entrega ao hash-wasm.
+4. **Sem Cache Components / pré-renderização parcial.** O OpenNext roda o Next em *minimal mode*: uma página parcialmente pré-renderizada volta só com a casca estática (`x-nextjs-postponed`) e o restante não é completado — o formulário de login ficava em esqueleto. Sem PPR, cada página é renderizada inteira na hora.
+
+Outros ajustes:
+
+- **Build em Linux (Docker):** no Windows o OpenNext falha ao criar symlinks, e o pacote guarda caminhos absolutos do Linux, então empacotar e publicar também acontecem no contêiner.
+- **`no_handle_cross_request_promise_resolution`** nas `compatibility_flags`: o padrão novo do Workers descarta promessas resolvidas fora da requisição que as criou.
+- **Hyperdrive sem cache de consultas** (`--caching-disabled`): com cache, leituras logo após uma escrita podiam vir com até ~75 s de atraso.
+- **IP do cliente:** no Workers vem do `CF-Connecting-IP` (a borda do Cloudflare sobrescreve); o limite de tentativas por IP fica sempre ativo lá.
+- **Cache de páginas:** `open-next.config.ts` usa o cache de *static assets* (só o que foi pré-renderizado no build, sem revalidação), sem interceptação.
+
+### Limites conhecidos
+
+- **`after()` vira `waitUntil`: no máximo 30 s depois da resposta.** O assistente com IA deve rodar pela fila (cron), não depender de `after()`.
+- **Argon2 em WebAssembly** ocupa CPU a cada login: medido em produção, ~170–560 ms por tentativa (sem corte do Cloudflare). O limite por IP segura abuso.
+- **Uma clínica por enquanto:** várias clínicas precisam de domínio próprio com subdomínios (`CLINNI_BASE_DOMAIN`, [multi-clinica.md](multi-clinica.md)) **e** de ajuste no código para o Workers: o cadastro de clínicas usa uma conexão global a partir do `DATABASE_URL`, o que o Workers não permite (precisa passar a usar o Hyperdrive por requisição).
+
+## Histórico: primeira tentativa (04/11/2026)
+
+O build convencional (`npm run build`) passava, mas a publicação no Cloudflare Workers falhou durante o empacotamento do OpenNext. O texto abaixo registra o que aconteceu e a comparação das opções feita na época.
+
+### O que o deploy no Cloudflare alterou no repositório
 
 O comando automático do Wrangler para projetos Next.js executa `opennextjs-cloudflare migrate`, que grava ([`migrate.js`](../node_modules/@opennextjs/cloudflare/dist/cli/commands/migrate.js)):
 
@@ -73,7 +119,7 @@ Para seguir com a opção A, os arquivos do Cloudflare podem ficar (não interfe
 
 ## Se a clínica ainda quiser o Cloudflare (B)
 
-Pré-requisitos antes de tentar de novo — nenhum foi implementado:
+Pré-requisitos levantados em 04/11 — situação em 05/12/2026: 1 e 2 feitos (Hyperdrive com cliente por requisição; handler `scheduled`); 3 resolvido com o cache de static assets; 4 e 5 pendentes.
 
 1. Hyperdrive configurado para o PostgreSQL e um cliente Prisma criado por requisição.
 2. Handler `scheduled` (Cron Triggers) chamando o ciclo de automação; não depender de `after()` para o assistente.

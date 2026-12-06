@@ -295,7 +295,8 @@ async function TodaySection() {
     getOperationalSnapshot(now, today, timeZone),
     getUpcomingCommercialActions(now, 3, 8),
   ]);
-  const confirmed = snapshot.todayAppointments.filter((item) => item.status === "CONFIRMED").length;
+  // Contagens do dia inteiro (a lista abaixo é limitada).
+  const confirmed = snapshot.todayConfirmed;
 
   return (
     <section aria-labelledby="hoje-titulo">
@@ -305,9 +306,9 @@ async function TodaySection() {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         <StatTile
           label="Agendamentos hoje"
-          value={NUMBER.format(snapshot.todayAppointments.length)}
+          value={NUMBER.format(snapshot.todayCount)}
           href="/agenda?visao=dia"
-          hint={snapshot.todayAppointments.length > 0 ? `${confirmed} confirmado(s)` : "Agenda livre"}
+          hint={snapshot.todayCount > 0 ? `${confirmed} confirmado(s)` : "Agenda livre"}
         />
         <StatTile label="Próximos 7 dias" value={NUMBER.format(snapshot.upcomingCount)} href="/agenda" hint="agendamentos ativos" />
         <StatTile
@@ -353,8 +354,8 @@ async function TodaySection() {
                   </li>
                 );
               })}
-              {snapshot.todayAppointments.length > 8 ? (
-                <li className="text-xs text-muted-foreground">e mais {snapshot.todayAppointments.length - 8} na agenda.</li>
+              {snapshot.todayCount > 8 ? (
+                <li className="text-xs text-muted-foreground">e mais {snapshot.todayCount - 8} na agenda.</li>
               ) : null}
             </ul>
           )}

@@ -15,8 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { useAction } from "@/hooks/use-action";
-import { useResetOnHide } from "@/hooks/use-reset-on-hide";
+import { useDialogAction } from "@/hooks/use-dialog-action";
 import { firstFieldError } from "@/lib/action-result";
 import { centsToInput } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -52,10 +51,8 @@ export function ProcedureFormDialog({
   procedure?: ProcedureFormValues;
   trigger: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
   const action = saveProcedureAction.bind(null, procedure?.id ?? null);
-  const { run, pending, fieldErrors, reset } = useAction(action, { onSuccess: () => setOpen(false) });
-  useResetOnHide(() => setOpen(false));
+  const { open, setOpen, run, pending, fieldErrors } = useDialogAction(action);
 
   const error = (field: string) => firstFieldError(fieldErrors, field);
   const [color, setColor] = useState(procedure?.color ?? "");
@@ -66,7 +63,6 @@ export function ProcedureFormDialog({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) setColor(procedure?.color ?? "");
-        else reset();
       }}
     >
       <DialogTrigger asChild>{trigger}</DialogTrigger>

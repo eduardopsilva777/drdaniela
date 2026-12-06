@@ -21,8 +21,9 @@ Sequência de deploy:
 npm ci                 # instala também as dependências de build (Tailwind, shadcn, Prisma CLI)
 npm run build          # APP_URL e NEXT_SERVER_ACTIONS_ENCRYPTION_KEY precisam existir JÁ no build
 npm run db:deploy      # aplica migrations pendentes (faça backup antes)
+npm run clinic:migrate # com várias clínicas: aplica as migrations no schema de cada clínica
 npm start
-npm run user:create -- --email … --name "…" --role ADMIN   # só na primeira vez
+npm run user:create -- --email … --name "…" --role ADMIN   # só na primeira vez (com várias clínicas: --clinic <endereço>)
 ```
 
 Nunca rode em produção: `db:migrate` (cria migrations), `db:reset` (apaga o banco), `db:seed` (dados fictícios — o seed recusa `NODE_ENV=production`) nem os testes de integração (apagam o banco de testes; recusam bancos sem “test” no nome).

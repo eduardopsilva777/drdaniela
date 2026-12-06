@@ -36,7 +36,7 @@ const FILTER_WHERE: Record<InboxFilter, Prisma.WhatsAppConversationWhereInput> =
 
 export async function listConversations(search: string | undefined, filter: InboxFilter = "todas") {
   await requirePermission("whatsapp:read");
-  const db = getDb();
+  const db = await getDb();
   const keyring = getContentKeyring();
   const [conversations, counts] = await Promise.all([
     db.whatsAppConversation.findMany({
@@ -82,7 +82,7 @@ export type ConversationListItem = Awaited<ReturnType<typeof listConversations>>
 
 export async function getConversationDetail(id: string) {
   await requirePermission("whatsapp:read");
-  const db = getDb();
+  const db = await getDb();
   const keyring = getContentKeyring();
   const conversation = await db.whatsAppConversation.findUnique({
     where: { id },

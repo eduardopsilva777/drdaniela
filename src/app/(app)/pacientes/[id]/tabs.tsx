@@ -26,6 +26,7 @@ import {
   APPOINTMENT_STATUS_LABELS,
   APPOINTMENT_STATUS_TONES,
   LEAD_SOURCE_LABELS,
+  MESSAGE_ORIGIN_LABELS,
   MESSAGE_STATUS_LABELS,
   PATIENT_PROTOCOL_STATUS_LABELS,
   PATIENT_PROTOCOL_STATUS_TONES,
@@ -94,7 +95,7 @@ function Detail({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="grid grid-cols-[9rem_minmax(0,1fr)] gap-3">
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0 text-foreground">{children}</dd>
+      <dd className="min-w-0 break-words text-foreground">{children}</dd>
     </div>
   );
 }
@@ -553,22 +554,29 @@ export async function MessagesTab({ context }: { context: TabContext }) {
         <Muted>Nenhuma mensagem registrada com este paciente.</Muted>
       ) : (
         <ol className="space-y-3">
-          {messages.map((message) => (
-            <li key={message.id} className={cn("flex", message.direction === "OUTBOUND" ? "justify-end" : "justify-start")}>
-              <div
-                className={cn(
-                  "max-w-[85%] rounded-2xl px-4 py-2.5 text-sm",
-                  message.direction === "OUTBOUND" ? "bg-primary-subtle text-foreground" : "bg-muted text-foreground",
-                )}
-              >
-                <p className="whitespace-pre-line">{message.body ?? "[conteúdo apagado]"}</p>
-                <p className="mt-1 text-[0.6875rem] text-muted-foreground tabular-nums">
-                  {formatShortDateTime(message.createdAt, timeZone)} · {MESSAGE_STATUS_LABELS[message.status]}
-                  {message.templateName ? " · modelo" : ""}
-                </p>
-              </div>
-            </li>
-          ))}
+          {messages.map((message) => {
+            const outbound = message.direction === "OUTBOUND";
+            // Mensagens automáticas (assistente, lembretes) com o mesmo destaque da tela do WhatsApp.
+            const automated = outbound && message.origin !== "STAFF";
+            return (
+              <li key={message.id} className={cn("flex", outbound ? "justify-end" : "justify-start")}>
+                <div
+                  className={cn(
+                    "max-w-[85%] rounded-2xl px-4 py-2.5 text-sm text-foreground",
+                    outbound ? "bg-primary-subtle" : "bg-muted",
+                    automated && "bg-info-subtle",
+                  )}
+                >
+                  {automated ? <p className="mb-1 text-[0.6875rem] font-medium text-info">{MESSAGE_ORIGIN_LABELS[message.origin]}</p> : null}
+                  <p className="whitespace-pre-line">{message.body ?? "[conteúdo apagado]"}</p>
+                  <p className="mt-1 text-[0.6875rem] text-muted-foreground tabular-nums">
+                    {formatShortDateTime(message.createdAt, timeZone)} · {MESSAGE_STATUS_LABELS[message.status]}
+                    {message.templateName ? " · modelo" : ""}
+                  </p>
+                </div>
+              </li>
+            );
+          })}
         </ol>
       )}
     </Section>
@@ -633,7 +641,7 @@ export async function NotesTab({ context }: { context: TabContext }) {
 
   const meta = await getRequestMeta();
   const { includeClinical, notes } = await readPatientNotes(
-    getDb(),
+    (await getDb()),
     { id: user.id, name: user.name, role: user.role, ...meta },
     patient.id,
     getNoteKeyring(),

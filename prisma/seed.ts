@@ -12,6 +12,8 @@
  *
  * Uso: npm run db:seed
  */
+import { parseArgs } from "node:util";
+
 import { loadEnvConfig } from "@next/env";
 
 import type { Prisma } from "../src/generated/prisma/client";
@@ -21,7 +23,8 @@ import { DEFAULT_ASSISTANT_CONFIG } from "../src/lib/assistant-config";
 import type { StaffRole } from "../src/lib/auth/permissions";
 import { recordAudit } from "../src/server/audit";
 import { hashPassword } from "../src/server/auth/password";
-import { createPrismaClient, type DbClient } from "../src/server/db/prisma";
+import { openScriptDb } from "../scripts/lib/clinic-db";
+import type { DbClient } from "../src/server/db/prisma";
 
 loadEnvConfig(process.cwd(), true, { info: () => {}, error: console.error });
 
@@ -29,7 +32,7 @@ const TIME_ZONE = process.env.APP_TIMEZONE || "America/Sao_Paulo";
 
 const DEMO_USERS: Array<{ name: string; email: string; role: StaffRole }> = [
   { name: "Helena Demo", email: "admin@demo.test", role: "ADMIN" },
-  { name: "Daniela Demo", email: "profissional@demo.test", role: "PROFESSIONAL" },
+  { name: "Paula Demo", email: "profissional@demo.test", role: "PROFESSIONAL" },
   { name: "Rafaela Demo", email: "recepcao@demo.test", role: "RECEPTION" },
 ];
 
@@ -89,7 +92,7 @@ const DEMO_PATIENTS: DemoPatient[] = [
   { fullName: "Ana Paula Demo", preferredName: "Ana", phone: "+5511990020001", source: "INSTAGRAM", birthDate: "1988-03-14", optIn: true, createdDaysAgo: 40, fromLead: { procedure: "Bioestimulador de colágeno", createdDaysAgo: 46 } },
   { fullName: "Beatriz Souza Demo", phone: "+5511990020002", source: "REFERRAL", birthDate: "1992-07-02", optIn: true, createdDaysAgo: 25, fromLead: { procedure: "Toxina botulínica", createdDaysAgo: 30 } },
   { fullName: "Camila Rocha Demo", phone: "+5511990020003", source: "WHATSAPP", birthDate: "1979-11-21", optIn: false, createdDaysAgo: 18, fromLead: { procedure: "Limpeza de pele", createdDaysAgo: 21 } },
-  { fullName: "Daniela Lima Demo", phone: "+5511990020004", source: "GOOGLE", optIn: true, createdDaysAgo: 120 },
+  { fullName: "Débora Lima Demo", phone: "+5511990020004", source: "GOOGLE", optIn: true, createdDaysAgo: 120 },
   { fullName: "Eduarda Martins Demo", phone: "+5511990020005", source: "WALK_IN", birthDate: "1995-01-30", optIn: true, createdDaysAgo: 90 },
   { fullName: "Flávia Costa Demo", phone: "+5511990020006", source: "INSTAGRAM", optIn: false, createdDaysAgo: 60 },
 ];
@@ -334,12 +337,12 @@ async function seedCrm(db: DbClient, users: Record<StaffRole, string>, procedure
     { patient: "Ana Paula Demo", procedure: "Bioestimulador de colágeno", day: -35, time: "10:00", status: "COMPLETED" },
     { patient: "Beatriz Souza Demo", procedure: "Toxina botulínica", day: -20, time: "14:00", status: "COMPLETED" },
     { patient: "Camila Rocha Demo", procedure: "Limpeza de pele", day: -12, time: "09:00", status: "COMPLETED" },
-    { patient: "Daniela Lima Demo", procedure: "Peeling químico", day: -6, time: "16:00", status: "NO_SHOW" },
+    { patient: "Débora Lima Demo", procedure: "Peeling químico", day: -6, time: "16:00", status: "NO_SHOW" },
     { patient: "Eduarda Martins Demo", procedure: "Preenchimento labial", day: -3, time: "11:00", status: "COMPLETED" },
     { patient: "Flávia Costa Demo", procedure: "Limpeza de pele", day: 0, time: "09:00", status: "CONFIRMED" },
     { patient: "Beatriz Souza Demo", procedure: "Toxina botulínica", day: 0, time: "11:30", status: "SCHEDULED" },
     { patient: "Eduarda Martins Demo", procedure: "Avaliação estética", day: 0, time: "15:00", status: "SCHEDULED" },
-    { patient: "Daniela Lima Demo", procedure: "Peeling químico", day: 2, time: "16:00", status: "CANCELLED", reason: "Viagem (demonstração)" },
+    { patient: "Débora Lima Demo", procedure: "Peeling químico", day: 2, time: "16:00", status: "CANCELLED", reason: "Viagem (demonstração)" },
     { patient: "Camila Rocha Demo", procedure: "Limpeza de pele", day: 3, time: "10:00", status: "SCHEDULED" },
     { patient: "Ana Paula Demo", procedure: "Bioestimulador de colágeno", day: 6, time: "14:00", status: "SCHEDULED" },
   ];
@@ -533,7 +536,7 @@ const DEMO_KNOWLEDGE: Array<{
     category: "SERVICE",
     title: "Quais procedimentos a clínica oferece?",
     content:
-      "Exemplo fictício de desenvolvimento: toxina botulínica, preenchimento labial, bioestimulador de colágeno, limpeza de pele e peeling químico. A indicação de cada um é feita pela Dra. Daniela na avaliação.",
+      "Exemplo fictício de desenvolvimento: toxina botulínica, preenchimento labial, bioestimulador de colágeno, limpeza de pele e peeling químico. A indicação de cada um é feita pela profissional na avaliação.",
     keywords: "procedimentos, serviços, tratamentos, fazem, oferecem, botox, toxina, preenchimento",
     status: "APPROVED",
   },
@@ -549,7 +552,7 @@ const DEMO_KNOWLEDGE: Array<{
     category: "SCHEDULING",
     title: "Como funciona a primeira consulta?",
     content:
-      "Exemplo fictício de desenvolvimento: a primeira consulta é uma avaliação de cerca de 30 minutos com a Dra. Daniela, que conversa sobre seus objetivos e indica o que faz sentido para você.",
+      "Exemplo fictício de desenvolvimento: a primeira consulta é uma avaliação de cerca de 30 minutos com a profissional, que conversa sobre seus objetivos e indica o que faz sentido para você.",
     keywords: "primeira consulta, avaliação, como funciona, primeira vez",
     procedure: "Avaliação estética",
     status: "APPROVED",
@@ -685,15 +688,16 @@ async function main() {
     );
   }
 
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error("DATABASE_URL não definida.");
-
   const password = process.env.SEED_USER_PASSWORD;
   if (!password || password.length < 12) {
     throw new Error("Defina SEED_USER_PASSWORD (mínimo de 12 caracteres) no arquivo .env.");
   }
 
-  const db = createPrismaClient(databaseUrl);
+  // Várias clínicas: npx tsx prisma/seed.ts --clinic demo (ou SEED_CLINIC=demo).
+  const { values } = parseArgs({ options: { clinic: { type: "string" } }, strict: false });
+  const clinic = typeof values.clinic === "string" ? values.clinic : process.env.SEED_CLINIC?.trim() || undefined;
+  const { db, label } = await openScriptDb(clinic);
+  console.log(`Clínica: ${label}`);
   try {
     const users = await seedUsers(db, password);
     const procedures = await seedProcedures(db);

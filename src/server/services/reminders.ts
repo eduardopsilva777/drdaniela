@@ -14,6 +14,7 @@ import {
   zonedDateTime,
 } from "@/lib/datetime";
 import { firstName } from "@/lib/format";
+import { phoneVariants } from "@/lib/phone";
 import type { TemplateParameter } from "@/lib/labels";
 import { recordAudit } from "@/server/audit";
 import type { DbClient, DbExecutor } from "@/server/db/prisma";
@@ -58,6 +59,13 @@ export const DEFAULT_REMINDER_SETTINGS: ReminderSettings = {
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
+/**
+ * Lembrete de retorno pelo WhatsApp atrasado mais que isso (ex.: WhatsApp
+ * desligado por dias) é cancelado em vez de sair fora de hora; o retorno
+ * continua na lista de retornos para a equipe.
+ */
+export const MAX_RETURN_REMINDER_DELAY_MS = 3 * 24 * 60 * 60 * 1000;
+
 /** Espera entre tentativas: 5 min, 30 min, 2 h. */
 const BACKOFF_MS = [5 * 60 * 1000, 30 * 60 * 1000, 2 * HOUR];
 
@@ -109,11 +117,11 @@ async function loadRecipient(tx: Tx, subject: { patientId?: string | null; leadI
     }
   }
   if (!recipient) return null;
-  const conversation = await tx.whatsAppConversation.findUnique({
-    where: { contactPhone: recipient.phone },
-    select: { optedOutAt: true },
+  // Descadastro feito pelo número com ou sem o nono dígito vale para os dois.
+  const optedOut = await tx.whatsAppConversation.count({
+    where: { contactPhone: { in: phoneVariants(recipient.phone) }, optedOutAt: { not: null } },
   });
-  return { ...recipient, optedOut: Boolean(conversation?.optedOutAt) };
+  return { ...recipient, optedOut: optedOut > 0 };
 }
 
 function canMessage(recipient: Recipient | null): recipient is Recipient {
@@ -369,7 +377,7 @@ async function claimDueReminders(db: DbClient, now: Date, limit: number, channel
 export function countProactive(db: DbClient, phone: string, since: Date) {
   return db.whatsAppMessage.count({
     where: {
-      conversation: { contactPhone: phone },
+      conversation: { contactPhone: { in: phoneVariants(phone) } },
       direction: "OUTBOUND",
       origin: { in: ["REMINDER", "FOLLOW_UP"] },
       status: { not: "FAILED" },
@@ -403,13 +411,38 @@ export async function processReminderQueue(
     try {
       await processOne(db, deps, id, now, summary);
     } catch (error) {
-      // Falha inesperada num item não interrompe a fila: o item volta para a fila mais tarde.
+      // Falha inesperada num item não interrompe a fila: o item volta para a fila
+      // mais tarde, contando a tentativa — esgotadas, falha de vez e a equipe é avisada.
       logger.error("reminders.process.unexpected", { err: error });
-      await db.reminder.update({
-        where: { id },
-        data: { status: "PENDING", lockedAt: null, nextAttemptAt: new Date(now.getTime() + retryDelayMs(1)) },
-      });
-      summary.retried += 1;
+      try {
+        const current = await db.reminder.findUnique({ where: { id }, select: { attempts: true, maxAttempts: true, patientId: true, leadId: true, returnId: true } });
+        const attempts = (current?.attempts ?? 0) + 1;
+        const exhausted = attempts >= (current?.maxAttempts ?? 3);
+        await db.reminder.update({
+          where: { id },
+          data: exhausted
+            ? { status: "FAILED", lockedAt: null, attempts, nextAttemptAt: null, lastError: "Falha inesperada ao processar o lembrete." }
+            : { status: "PENDING", lockedAt: null, attempts, nextAttemptAt: new Date(now.getTime() + retryDelayMs(attempts)) },
+        });
+        if (exhausted) {
+          summary.failed += 1;
+          await openTask(db, {
+            kind: "AUTOMATION_FAILURE",
+            title: "Lembrete automático não processado",
+            details: "O lembrete falhou várias vezes por um erro inesperado. Confira o contato e faça o envio pela equipe, se for o caso.",
+            patientId: current?.patientId ?? null,
+            leadId: current?.leadId ?? null,
+            returnId: current?.returnId ?? null,
+            dedupeKey: `reminder-failure:${id}`,
+          });
+        } else {
+          summary.retried += 1;
+        }
+      } catch (fallbackError) {
+        // Nem o registro da falha deu certo: segue a fila; o item volta pelo
+        // destravamento de itens presos (PROCESSING antigo).
+        logger.error("reminders.process.fallback_failed", { err: fallbackError });
+      }
     }
   }
   return summary;
@@ -442,6 +475,8 @@ async function processOne(db: DbClient, deps: QueueDependencies, id: string, now
     }
   } else if (!reminder.return || !["PENDING", "SCHEDULED"].includes(reminder.return.status)) {
     return cancel("Retorno resolvido ou cancelado.");
+  } else if (reminder.channel === "WHATSAPP" && now.getTime() - reminder.scheduledFor.getTime() > MAX_RETURN_REMINDER_DELAY_MS) {
+    return cancel("Lembrete atrasado demais para sair agora (WhatsApp estava desligado ou fora do ar). O retorno segue na lista de retornos.");
   }
 
   const subjectName = reminder.patient?.fullName ?? reminder.lead?.name ?? "Contato";

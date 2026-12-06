@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { fieldAria, FormField } from "@/components/forms/form-field";
 import { FormSelect } from "@/components/forms/form-select";
@@ -18,8 +18,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { useAction } from "@/hooks/use-action";
-import { useResetOnHide } from "@/hooks/use-reset-on-hide";
+import { useDialogAction } from "@/hooks/use-dialog-action";
 import { firstFieldError } from "@/lib/action-result";
 import { LEAD_SOURCE_LABELS } from "@/lib/labels";
 import { savePatientAction } from "@/server/actions/patients";
@@ -60,25 +59,16 @@ const CONSENTS = [
 
 export function PatientFormDialog({ patient, trigger }: { patient?: PatientFormValues; trigger: ReactNode }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
   const action = savePatientAction.bind(null, patient?.id ?? null);
-  const { run, pending, fieldErrors, meta, reset } = useAction(action, {
+  const { open, setOpen, run, pending, fieldErrors, meta } = useDialogAction(action, {
     onSuccess: ({ id }) => {
-      setOpen(false);
       if (!patient) router.push(`/pacientes/${id}`);
     },
   });
-  useResetOnHide(() => setOpen(false));
   const error = (field: string) => firstFieldError(fieldErrors, field);
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) reset();
-      }}
-    >
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
@@ -138,7 +128,14 @@ export function PatientFormDialog({ patient, trigger }: { patient?: PatientFormV
               <Input {...fieldAria("patient-birth", error("birthDate"))} name="birthDate" type="date" defaultValue={patient?.birthDate ?? ""} />
             </FormField>
             <FormField label="Origem" htmlFor="patient-source" optional error={error("source")}>
-              <FormSelect id="patient-source" name="source" options={SOURCE_OPTIONS} defaultValue={patient?.source} emptyLabel="Não informada" />
+              <FormSelect
+                id="patient-source"
+                name="source"
+                options={SOURCE_OPTIONS}
+                defaultValue={patient?.source}
+                emptyLabel="Não informada"
+                invalid={Boolean(error("source"))}
+              />
             </FormField>
             <FormField label="Complemento" htmlFor="patient-source-detail" optional error={error("sourceDetail")}>
               <Input {...fieldAria("patient-source-detail", error("sourceDetail"))} name="sourceDetail" defaultValue={patient?.sourceDetail ?? ""} maxLength={120} />

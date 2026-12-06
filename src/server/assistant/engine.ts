@@ -1,8 +1,10 @@
 import type { AssistantOutcome } from "@/generated/prisma/enums";
 import { fillTemplate, type AssistantConfig, type AssistantMessages } from "@/lib/assistant-config";
 
+import { lateChangeReason, tooLateToChange } from "./change-policy";
 import { checkGroundedAnswer } from "./guard";
 import { classifyIntent } from "./rules-model";
+import { isUrgentHealthMessage, URGENT_HANDOFF_REASON, urgentNoticeDue } from "./safety";
 import { clearFlow, type AppointmentOption, type AssistantState, type AssistantStep, type StoredSlot } from "./state";
 import {
   detectConsentKeyword,
@@ -44,7 +46,8 @@ export interface SlotOffer {
   procedureName: string;
 }
 
-export type PortResult = { ok: true } | { ok: false; reason: "conflict" | "unavailable" | "error" };
+/** `too_late`: remarcar/cancelar dentro da antecedência mínima — fica com a equipe. */
+export type PortResult = { ok: true } | { ok: false; reason: "conflict" | "unavailable" | "error" | "too_late" };
 
 export interface TurnPorts {
   searchKnowledge(text: string, intent?: string): Promise<KnowledgePassage[]>;
@@ -173,7 +176,9 @@ class Turn {
 
   finish(outcome: AssistantOutcome): TurnResult {
     this.outcome = outcome;
-    if (this.parts.length > 0 && outcome !== "OPT_OUT" && outcome !== "OPT_IN") this.introduceIfNeeded();
+    // Aviso de urgência e mensagens com a equipe atendendo vão diretas, sem apresentação.
+    const direct = outcome === "OPT_OUT" || outcome === "OPT_IN" || this.flags.has("urgent_health") || this.flags.has("human_mode");
+    if (this.parts.length > 0 && !direct) this.introduceIfNeeded();
     this.state.updatedAt = this.input.now.toISOString();
     return {
       reply: this.parts.length > 0 ? this.parts.join("\n\n") : null,
@@ -252,6 +257,26 @@ async function handoff(
   return turn.finish("HANDOFF");
 }
 
+/** Remarcar ou cancelar em cima da hora fica com a equipe (antecedência configurada pela clínica). */
+function lateChange(turn: Turn, ports: TurnPorts, kind: "reschedule" | "cancel"): Promise<TurnResult> {
+  const hours = turn.config.booking.changeNoticeHours;
+  turn.flags.add("late_change");
+  return handoff(turn, ports, lateChangeReason(kind, hours), {
+    prefix: `Como faltam menos de ${hours} horas para o seu horário, ${kind === "cancel" ? "o cancelamento" : "a remarcação"} é feito pela equipe.`,
+  });
+}
+
+/** Urgência de saúde: tarefa urgente para a equipe e, se for o caso, o aviso de segurança configurado. */
+async function urgentHandoff(turn: Turn, ports: TurnPorts, sendNotice: boolean): Promise<TurnResult> {
+  turn.flags.add("urgent_health");
+  await ports.handoff(URGENT_HANDOFF_REASON, { urgent: true });
+  turn.resetFlow();
+  if (!sendNotice) return turn.finish("SILENT");
+  turn.message("urgentHealth");
+  turn.state.urgentNoticeAt = turn.input.now.toISOString();
+  return turn.finish("HANDOFF");
+}
+
 async function noAnswer(turn: Turn, ports: TurnPorts, reason: "NO_ANSWER" | "BLOCKED_ANSWER"): Promise<TurnResult> {
   await ports.recordGap(reason, turn.input.maskedText);
   turn.state.unknownCount += 1;
@@ -319,6 +344,9 @@ async function offerSlots(
   preference: SchedulePreference,
   reschedule?: AppointmentOption,
 ): Promise<TurnResult> {
+  if (reschedule && tooLateToChange(reschedule.startsAt, turn.input.now, turn.config.booking.changeNoticeHours)) {
+    return lateChange(turn, ports, "reschedule");
+  }
   const offer = await ports.findSlots({ preference, reschedule });
   if (!offer) {
     return handoff(turn, ports, reschedule ? "Quer remarcar um horário" : "Quer agendar um horário", {
@@ -377,6 +405,7 @@ async function executeSlot(turn: Turn, ports: TurnPorts): Promise<TurnResult> {
     return turn.finish(rescheduling ? "RESCHEDULED" : "BOOKED");
   }
 
+  if (result.reason === "too_late" && rescheduling) return lateChange(turn, ports, "reschedule");
   if (result.reason === "conflict") {
     turn.flags.add("booking_conflict");
     turn.say("Esse horário acabou de ser ocupado.");
@@ -433,7 +462,8 @@ async function startReschedule(turn: Turn, ports: TurnPorts, preference: Schedul
   return turn.finish("ASKED");
 }
 
-function askCancelConfirmation(turn: Turn, target: AppointmentOption): TurnResult {
+async function askCancelConfirmation(turn: Turn, ports: TurnPorts, target: AppointmentOption): Promise<TurnResult> {
+  if (tooLateToChange(target.startsAt, turn.input.now, turn.config.booking.changeNoticeHours)) return lateChange(turn, ports, "cancel");
   turn.state.target = target;
   turn.state.step = "confirm_cancel";
   turn.say(`Confirma o cancelamento do agendamento de ${target.label}? Responda SIM para cancelar ou NÃO para manter.`);
@@ -449,7 +479,7 @@ async function startCancel(turn: Turn, ports: TurnPorts): Promise<TurnResult> {
     return turn.finish("ANSWERED");
   }
   turn.state.flow = "cancelling";
-  if (upcoming.length === 1) return askCancelConfirmation(turn, upcoming[0]!);
+  if (upcoming.length === 1) return askCancelConfirmation(turn, ports, upcoming[0]!);
   turn.state.appointmentOptions = upcoming.slice(0, 5);
   turn.state.step = "choose_appointment";
   turn.say(`Qual agendamento você quer cancelar?\n${numbered(turn.state.appointmentOptions.map((item) => item.label))}\nResponda com o número.`);
@@ -460,6 +490,7 @@ async function executeCancel(turn: Turn, ports: TurnPorts): Promise<TurnResult> 
   const target = turn.state.target;
   if (!target) return notUnderstood(turn, ports);
   const result = await ports.cancelAppointment(target.id);
+  if (!result.ok && result.reason === "too_late") return lateChange(turn, ports, "cancel");
   if (!result.ok) {
     turn.flags.add("cancel_error");
     return handoff(turn, ports, "Falha ao cancelar pelo assistente", { prefix: "Não consegui concluir o cancelamento agora." });
@@ -607,7 +638,7 @@ async function handlePendingStep(turn: Turn, ports: TurnPorts): Promise<TurnResu
       if (!option) return null;
       const target = state.appointmentOptions[option - 1]!;
       state.appointmentOptions = [];
-      if (state.flow === "cancelling") return askCancelConfirmation(turn, target);
+      if (state.flow === "cancelling") return askCancelConfirmation(turn, ports, target);
       state.target = target;
       return offerSlots(turn, ports, parseSchedulePreference(text, input.today), target);
     }
@@ -718,6 +749,14 @@ export async function runTurn(input: TurnInput, ports: TurnPorts, model: Assista
   if (keyword === "opt_out") return optOut(turn, ports);
   if (keyword === "opt_in") return optIn(turn, ports);
 
+  // 2. Possível urgência de saúde: vale em qualquer modo, inclusive com a equipe
+  // já no atendimento, e passa à frente de qualquer etapa pendente.
+  if (isUrgentHealthMessage(text)) {
+    if (input.mode === "HUMAN") turn.flags.add("human_mode");
+    // Com a equipe atendendo, o aviso de segurança não se repete a cada mensagem.
+    return urgentHandoff(turn, ports, input.mode !== "HUMAN" || urgentNoticeDue(turn.state, input.now));
+  }
+
   if (input.mode === "HUMAN") {
     turn.flags.add("human_mode");
     return turn.finish("SILENT");
@@ -731,11 +770,11 @@ export async function runTurn(input: TurnInput, ports: TurnPorts, model: Assista
     return turn.finish("ASKED");
   }
 
-  // 2. Resposta a uma pergunta pendente (sim/não, número da opção, nome…).
+  // 3. Resposta a uma pergunta pendente (sim/não, número da opção, nome…).
   const pending = await handlePendingStep(turn, ports);
   if (pending) return pending;
 
-  // 3. Interpretação (motor por regras ou Claude) com as entradas aprovadas recuperadas.
+  // 4. Interpretação (motor por regras ou Claude) com as entradas aprovadas recuperadas.
   const passages = await ports.searchKnowledge(input.maskedText);
   const options =
     turn.state.step === "choose_slot"
@@ -758,10 +797,7 @@ export async function runTurn(input: TurnInput, ports: TurnPorts, model: Assista
   turn.confidence = interpretation.confidence;
 
   // Saúde e pedidos de atendimento humano têm prioridade sobre qualquer fluxo.
-  if (interpretation.flags.urgent) {
-    turn.flags.add("urgent_health");
-    return handoff(turn, ports, "Possível urgência de saúde relatada pelo contato", { urgent: true, message: "urgentHealth" });
-  }
+  if (interpretation.flags.urgent) return urgentHandoff(turn, ports, true);
   if (interpretation.flags.clinical) {
     turn.flags.add("clinical_question");
     return handoff(turn, ports, "Pergunta de saúde: só a equipe responde", { message: "clinicalDeflection" });

@@ -6,4 +6,4 @@
  * somente com `Secure`, `Path=/` e sem `Domain` — impede que subdomínios o sobrescrevam.
  */
 export const SESSION_COOKIE_NAME =
-  process.env.NODE_ENV === "production" ? "__Host-dz_session" : "dz_session";
+  process.env.NODE_ENV === "production" ? "__Host-clinni_session" : "clinni_session";

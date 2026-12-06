@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 
 import type { Prisma } from "@/generated/prisma/client";
 import type { ConversationMode, MessageOrigin } from "@/generated/prisma/enums";
+import { phoneVariants } from "@/lib/phone";
 import { recordAudit } from "@/server/audit";
 import { messageContext, openText, sealText, UNREADABLE_TEXT } from "@/server/crypto/content-cipher";
 import { getContentKeyring } from "@/server/crypto/content-key";
@@ -12,6 +13,7 @@ import type { DbClient, DbExecutor } from "@/server/db/prisma";
 import { DomainError, NotFoundError } from "@/server/errors";
 import { logger } from "@/server/logger";
 import { maskSensitiveText } from "@/server/logging/redact";
+import { inboundMediaType, mediaBody, TEXT_MESSAGE_TYPES } from "@/server/whatsapp/media";
 import { WhatsAppSendError, type WhatsAppProvider } from "@/server/whatsapp/types";
 import {
   extractWebhookEvents,
@@ -24,8 +26,11 @@ import {
 
 import { assertPermission, auditContext, type Actor } from "./context";
 import { pauseFollowUpsOnReply } from "./reminders";
-import { completeHandoffTasks } from "./tasks";
+import { completeHandoffTasks, openTask } from "./tasks";
 import { applyTemplateStatusFromMeta } from "./templates";
+
+/** Texto que substitui anotações do assistente apagadas a pedido do titular. */
+export const ERASED_NOTE = "Anotação do assistente apagada a pedido do titular (LGPD).";
 
 /** Regra do WhatsApp: mensagens livres só até 24h após a última mensagem do contato. */
 export const SERVICE_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -40,12 +45,19 @@ const E164 = /^\+[1-9]\d{7,14}$/;
 const MESSAGE_BACKOFF_MS = [30_000, 2 * 60_000, 10 * 60_000];
 export const MAX_MESSAGE_ATTEMPTS = 3;
 
-/** Vincula a conversa ao paciente e/ou lead com o mesmo telefone. */
+/**
+ * Vincula a conversa ao paciente e/ou lead com o mesmo telefone — inclusive com
+ * ou sem o nono dígito do celular (o número exato tem preferência).
+ */
 async function findContactLinks(db: DbExecutor, phone: string) {
-  const [patient, lead] = await Promise.all([
-    db.patient.findFirst({ where: { phone, isActive: true }, orderBy: { createdAt: "asc" }, select: { id: true } }),
-    db.lead.findUnique({ where: { phone }, select: { id: true, patientId: true } }),
+  const variants = phoneVariants(phone);
+  const exactFirst = <T extends { phone: string }>(rows: T[]) => rows.find((row) => row.phone === phone) ?? rows[0];
+  const [patients, leads] = await Promise.all([
+    db.patient.findMany({ where: { phone: { in: variants }, isActive: true }, orderBy: { createdAt: "asc" }, take: 5, select: { id: true, phone: true } }),
+    db.lead.findMany({ where: { phone: { in: variants } }, take: 2, select: { id: true, phone: true, patientId: true } }),
   ]);
+  const patient = exactFirst(patients);
+  const lead = exactFirst(leads);
   return { patientId: patient?.id ?? lead?.patientId ?? null, leadId: lead?.id ?? null };
 }
 
@@ -61,11 +73,21 @@ export async function upsertConversation(
 ) {
   if (!E164.test(phone)) throw new DomainError("Telefone do contato inválido.");
   const links = await findContactLinks(db, phone);
-  const conversation = await db.whatsAppConversation.upsert({
+  // Mesma pessoa com ou sem o nono dígito: continua a conversa que já existe
+  // (o WhatsApp entrega o número sem o 9 mesmo quando a clínica escreveu com ele).
+  const variants = phoneVariants(phone);
+  const existing =
+    variants.length > 1
+      ? await db.whatsAppConversation.findMany({ where: { contactPhone: { in: variants } }, orderBy: { createdAt: "asc" } })
+      : [];
+  const conversation =
+    existing.find((item) => item.contactPhone === phone) ??
+    existing[0] ??
+    (await db.whatsAppConversation.upsert({
     where: { contactPhone: phone },
     create: { contactPhone: phone, contactName: contactName ?? null, mode: options.mode ?? "ASSISTANT", ...links },
     update: {},
-  });
+  }));
   const updates: Prisma.WhatsAppConversationUncheckedUpdateInput = {};
   if (!conversation.patientId && links.patientId) updates.patientId = links.patientId;
   if (!conversation.leadId && links.leadId) updates.leadId = links.leadId;
@@ -326,6 +348,57 @@ async function attemptTextSend(
 }
 
 /** Reenvia mensagens automáticas com falha temporária (janela de 24h conferida de novo). */
+/** Mensagens de texto automáticas que podem ser reenviadas (modelos seguem pela fila de lembretes). */
+const AUTOMATED_TEXT_ORIGINS: MessageOrigin[] = ["ASSISTANT", "SYSTEM", "FOLLOW_UP"];
+
+/** Primeira tentativa que não terminou depois deste tempo: resultado desconhecido. */
+const INTERRUPTED_SEND_MS = 10 * 60_000;
+
+/**
+ * Primeiro envio interrompido (processo caiu depois de gravar a mensagem e
+ * antes de saber o resultado): fica PENDENTE com 0 tentativas e nunca seria
+ * reenviado. Não dá para saber se saiu; marca como falha e avisa a equipe
+ * para conferir a conversa — nunca reenvia às cegas.
+ */
+async function failInterruptedFirstSends(db: DbClient, now: Date): Promise<number> {
+  const stuck = await db.whatsAppMessage.findMany({
+    where: {
+      direction: "OUTBOUND",
+      origin: { in: AUTOMATED_TEXT_ORIGINS },
+      status: "PENDING",
+      attempts: 0,
+      createdAt: { lt: new Date(now.getTime() - INTERRUPTED_SEND_MS) },
+    },
+    take: 25,
+    select: { id: true, conversationId: true, conversation: { select: { patientId: true, leadId: true } } },
+  });
+  let failed = 0;
+  for (const message of stuck) {
+    const updated = await db.whatsAppMessage.updateMany({
+      where: { id: message.id, status: "PENDING", attempts: 0 },
+      data: {
+        status: "FAILED",
+        failedAt: now,
+        nextAttemptAt: null,
+        errorCode: "unknown_previous_attempt",
+        errorMessage: "Envio interrompido sem resultado conhecido; não foi reenviada.",
+      },
+    });
+    if (updated.count === 0) continue;
+    failed += 1;
+    await openTask(db, {
+      kind: "AUTOMATION_FAILURE",
+      title: "Resposta automática sem confirmação de envio",
+      details: "O envio foi interrompido e não se sabe se a mensagem chegou. Confira a conversa e responda, se for o caso.",
+      conversationId: message.conversationId,
+      patientId: message.conversation.patientId,
+      leadId: message.conversation.leadId,
+      dedupeKey: `interrupted-send:${message.conversationId}`,
+    });
+  }
+  return failed;
+}
+
 export async function retryAutomatedMessages(
   db: DbClient,
   provider: WhatsAppProvider | null,
@@ -335,10 +408,12 @@ export async function retryAutomatedMessages(
 ) {
   const summary = { retried: 0, sent: 0, failed: 0 };
   if (!provider) return summary;
+  summary.failed += await failInterruptedFirstSends(db, now);
   const due = await db.whatsAppMessage.findMany({
     where: {
       direction: "OUTBOUND",
-      origin: { in: ["ASSISTANT", "SYSTEM"] },
+      origin: { in: AUTOMATED_TEXT_ORIGINS },
+      type: "TEXT",
       status: "PENDING",
       attempts: { gte: 1, lt: MAX_MESSAGE_ATTEMPTS },
       nextAttemptAt: { lte: now },
@@ -396,14 +471,16 @@ export async function recordInboundMessage(
 ) {
   const phone = `+${event.from}`;
   const conversation = await upsertConversation(db, phone, event.contactName);
-  const text = event.body ?? (event.type === "text" ? "" : `[${event.type}] conteúdo não exibido`);
+  const isText = TEXT_MESSAGE_TYPES.has(event.type);
+  const media = isText ? null : inboundMediaType(event.type);
+  const text = isText ? (event.body ?? "") : media ? mediaBody(media, event.body) : `[${event.type}] conteúdo não exibido`;
   const created = await db.whatsAppMessage.createMany({
     data: [
       {
         conversationId: conversation.id,
         direction: "INBOUND",
         origin: "CONTACT",
-        type: event.type === "text" ? "TEXT" : "OTHER",
+        type: isText ? "TEXT" : (media ?? "OTHER"),
         body: sealText(text, messageContext(conversation.id), keyring),
         provider,
         providerMessageId: event.providerMessageId,
@@ -434,9 +511,11 @@ export async function recordInboundMessage(
   // e a conversa segue com o assistente ou a equipe, conforme a intenção.
   if (conversation.patientId) await pauseFollowUpsOnReply(db, conversation.patientId, event.receivedAt);
 
-  // Toda mensagem de texto gera uma execução do assistente (uma só: chave única),
-  // inclusive com a equipe atendendo — descadastro (PARAR) vale sempre.
-  if (event.type === "text") {
+  // Toda mensagem de texto (ou botão) gera uma execução do assistente (uma só:
+  // chave única), inclusive com a equipe atendendo — descadastro (PARAR) vale
+  // sempre. Áudio, foto, vídeo e documento também: o contato recebe um aviso e a
+  // equipe, uma tarefa. Figurinhas e reações ficam só registradas.
+  if (isText || media) {
     await db.assistantRun.createMany({
       data: [{ conversationId: conversation.id, inboundMessageId: message.id }],
       skipDuplicates: true,
@@ -480,9 +559,13 @@ export async function applyStatusEvent(db: DbClient, event: StatusEvent) {
  * Processa um payload de webhook já autenticado (assinatura válida).
  * Cada evento é registrado com uma chave única: reentregas da Meta são ignoradas.
  */
-export async function processWebhookPayload(db: DbClient, payload: WebhookPayload) {
+export async function processWebhookPayload(
+  db: DbClient,
+  payload: WebhookPayload,
+  options: { phoneNumberId?: string | null } = {},
+) {
   const summary = { received: 0, processed: 0, duplicates: 0, failed: 0 };
-  for (const event of extractWebhookEvents(payload)) {
+  for (const event of extractWebhookEvents(payload, options)) {
     summary.received += 1;
     const eventKey = webhookEventKey(event);
     const registered = await db.webhookEvent.createMany({
@@ -594,27 +677,53 @@ export async function setConversationMode(
  * as mensagens e o estado do assistente, mantendo apenas metadados técnicos e o
  * histórico de consentimento/descadastro (necessário para continuar
  * respeitando o pedido de não receber mensagens — art. 16, I).
+ *
+ * Também apaga o que foi tirado da conversa: detalhes das tarefas da equipe
+ * (o resumo do encaminhamento repete o que a pessoa escreveu), o motivo do
+ * encaminhamento e as anotações que o assistente registrou na ficha.
  */
 export async function eraseConversationContent(db: DbClient, actor: Actor, conversationId: string) {
   assertPermission(actor, "whatsapp:erase");
   return db.$transaction(async (tx) => {
-    const conversation = await tx.whatsAppConversation.findUnique({ where: { id: conversationId }, select: { id: true } });
+    const conversation = await tx.whatsAppConversation.findUnique({
+      where: { id: conversationId },
+      select: { id: true, patientId: true, leadId: true },
+    });
     if (!conversation) throw new NotFoundError("Conversa");
     const messages = await tx.whatsAppMessage.updateMany({
       where: { conversationId },
       data: { body: null },
     });
     await tx.knowledgeGap.deleteMany({ where: { conversationId } });
+    const tasks = await tx.staffTask.updateMany({ where: { conversationId, details: { not: null } }, data: { details: null } });
     await tx.whatsAppConversation.update({
       where: { id: conversationId },
-      data: { contactName: null, assistantState: { v: 1 }, assistantMemory: null, assistantMemoryUpdatedAt: null, unreadCount: 0 },
+      data: {
+        contactName: null,
+        assistantState: { v: 1 },
+        assistantMemory: null,
+        assistantMemoryUpdatedAt: null,
+        handoffReason: null,
+        unreadCount: 0,
+      },
     });
+    // Anotações do assistente na ficha (vindas da conversa), não as da equipe.
+    const owners = [
+      ...(conversation.patientId ? [{ patientId: conversation.patientId }] : []),
+      ...(conversation.leadId ? [{ leadId: conversation.leadId }] : []),
+    ];
+    const notes = owners.length
+      ? await tx.interaction.updateMany({
+          where: { OR: owners, type: "WHATSAPP", author: { role: "ASSISTANT" }, content: { not: ERASED_NOTE } },
+          data: { content: ERASED_NOTE },
+        })
+      : { count: 0 };
     await recordAudit(tx, {
       ...auditContext(actor),
       action: "whatsapp.conversation.erase",
       entityType: "whatsapp_conversation",
       entityId: conversationId,
-      metadata: { messages: messages.count },
+      metadata: { messages: messages.count, tasks: tasks.count, notes: notes.count },
     });
     return { messages: messages.count };
   });

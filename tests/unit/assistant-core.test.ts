@@ -175,7 +175,7 @@ describe("checagem das respostas redigidas pelo modelo", () => {
     expect(checkGroundedAnswer("Hoje temos 20% de desconto.", sources)).toEqual({ ok: false, reason: "percentage" });
     expect(checkGroundedAnswer("Ligue para 11 98888-7777.", sources)).toEqual({ ok: false, reason: "contact" });
     expect(checkGroundedAnswer("Veja em https://exemplo.com/promo", sources)).toEqual({ ok: false, reason: "link" });
-    expect(checkGroundedAnswer("Oi, sou a Dra. Daniela!", sources)).toEqual({ ok: false, reason: "identity" });
+    expect(checkGroundedAnswer("Oi, sou a Dra. Paula!", sources)).toEqual({ ok: false, reason: "identity" });
     expect(checkGroundedAnswer("Custa R$ 150,00.", [])).toEqual({ ok: false, reason: "no_sources" });
   });
 

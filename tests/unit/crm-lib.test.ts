@@ -15,7 +15,7 @@ import {
   zonedDateTime,
 } from "@/lib/datetime";
 import { centsToInput, formatBRL, parseMoneyToCents } from "@/lib/money";
-import { formatPhone, normalizePhone, phoneDigits, whatsappLink } from "@/lib/phone";
+import { formatPhone, normalizePhone, phoneDigits, phoneVariants, samePhone, whatsappLink } from "@/lib/phone";
 import { computeStepDueDates, recomputeAfterCompletion } from "@/lib/protocol-schedule";
 import { describeDue, describeDueDateKey } from "@/lib/relative-dates";
 
@@ -41,6 +41,20 @@ describe("telefones", () => {
     expect(formatPhone("+5511987654321")).toBe("(11) 98765-4321");
     expect(phoneDigits("(11) 98765-4321")).toBe("11987654321");
     expect(whatsappLink("+5511987654321")).toBe("https://wa.me/5511987654321");
+  });
+
+  it("celular brasileiro com e sem o nono dígito é o mesmo número", () => {
+    expect(phoneVariants("+5511987654321")).toEqual(["+5511987654321", "+551187654321"]);
+    expect(phoneVariants("+551187654321")).toEqual(["+551187654321", "+5511987654321"]);
+    expect(samePhone("+5511987654321", "+551187654321")).toBe(true);
+    expect(samePhone("+551187654321", "+5511987654321")).toBe(true);
+  });
+
+  it("fixo, outro país ou outro número não ganham variação", () => {
+    expect(phoneVariants("+551134567890")).toEqual(["+551134567890"]);
+    expect(phoneVariants("+12025550143")).toEqual(["+12025550143"]);
+    expect(samePhone("+5511987654321", "+5511987654322")).toBe(false);
+    expect(samePhone("+5511987654321", "+552187654321")).toBe(false);
   });
 });
 

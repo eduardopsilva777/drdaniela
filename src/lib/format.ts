@@ -38,6 +38,11 @@ export function formatShortDateTime(date: Date, timeZone = DEFAULT_TIME_ZONE): s
   }).format(date);
 }
 
+/** Ex.: 1 → "1 dia"; 30 → "30 dias". */
+export function formatDays(days: number): string {
+  return `${days} ${days === 1 ? "dia" : "dias"}`;
+}
+
 /** Ex.: 120 → "2 horas"; 45 → "45 minutos". */
 export function formatDurationMinutes(minutes: number): string {
   if (minutes % 60 === 0) {

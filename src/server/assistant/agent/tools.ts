@@ -7,9 +7,10 @@ import { formatBRL } from "@/lib/money";
 import { logger } from "@/server/logger";
 import { maskSensitiveText } from "@/server/logging/redact";
 
+import { lateChangeReason, tooLateToChange } from "../change-policy";
 import type { PortResult, TurnPorts } from "../engine";
 import type { AppointmentOption, AssistantState, PendingAction, StoredSlot } from "../state";
-import { isExplicitConfirmation, normalizeText } from "../text";
+import { isAttendanceConfirmation, isExplicitConfirmation, normalizeText } from "../text";
 import type { KnowledgePassage } from "../types";
 
 import type { AgentToolCall, AgentToolResult, AgentToolSpec } from "./types";
@@ -73,6 +74,8 @@ export interface ToolboxContext {
   bookingEnabled: boolean;
   /** Validade de uma proposta pendente (horas). */
   pendingTtlHours: number;
+  /** Remarcar/cancelar com menos horas que isso fica com a equipe (0 = sem limite). */
+  changeNoticeHours: number;
   /** Notas da conversa no início do turno (resumo para a equipe em transferências). */
   memory: string | null;
 }
@@ -92,6 +95,18 @@ const ACTION_TOOLS = new Set([
   "record_return_response",
   "opt_out_contact",
   "list_my_appointments",
+]);
+
+/** Telefone de mais de um paciente: nada que dependa de saber quem escreve. */
+const SHARED_PHONE_BLOCKED = new Set<AgentToolName>([
+  "check_availability",
+  "list_my_appointments",
+  "propose_booking",
+  "propose_reschedule",
+  "propose_cancellation",
+  "confirm_pending_action",
+  "confirm_attendance",
+  "record_return_response",
 ]);
 
 const MAX_TOOL_CALLS_PER_TURN = 12;
@@ -187,24 +202,25 @@ const TOOL_DEFINITIONS = {
   },
   propose_booking: {
     description:
-      "Prepara o agendamento de um horário oferecido (S#). NÃO agenda: depois disso, pergunte ao contato se pode confirmar. Exige o contato cadastrado (register_lead). return_ref: retorno previsto (R#) que esta consulta atende, se for o caso.",
+      "Prepara o agendamento de um horário oferecido (S#) que o contato escolheu. NÃO agenda: chame na mesma resposta em que pergunta ao contato se pode confirmar. Exige o contato cadastrado (register_lead). return_ref: retorno previsto (R#) que esta consulta atende, se for o caso.",
     schema: objectSchema({ slot_ref: ref("S", "Horário escolhido"), return_ref: ref("R", "Retorno previsto atendido; vazio se não for o caso") }),
     input: z.object({ slot_ref: z.string().max(4), return_ref: z.string().max(4) }).strict(),
   },
   propose_reschedule: {
     description:
-      "Prepara a remarcação de um agendamento do contato (A#) para um horário (S#) obtido com check_availability(purpose='reschedule'). NÃO remarca: pergunte ao contato se pode confirmar.",
+      "Prepara a remarcação de um agendamento do contato (A#) para um horário (S#) obtido com check_availability(purpose='reschedule'). NÃO remarca: chame na mesma resposta em que pergunta ao contato se pode confirmar.",
     schema: objectSchema({ appointment_ref: ref("A", "Agendamento a remarcar"), slot_ref: ref("S", "Novo horário") }),
     input: z.object({ appointment_ref: z.string().max(4), slot_ref: z.string().max(4) }).strict(),
   },
   propose_cancellation: {
-    description: "Prepara o cancelamento de um agendamento do contato (A#). NÃO cancela: pergunte ao contato se confirma o cancelamento.",
+    description:
+      "Prepara o cancelamento de um agendamento do contato (A#). Chame assim que o contato pedir para cancelar, na mesma resposta em que pergunta se ele confirma: perguntar sem ter chamado esta ferramenta não vale como proposta. NÃO cancela.",
     schema: objectSchema({ appointment_ref: ref("A", "Agendamento a cancelar") }),
     input: z.object({ appointment_ref: z.string().max(4) }).strict(),
   },
   confirm_pending_action: {
     description:
-      "Executa a ação pendente (agendar, remarcar ou cancelar) SOMENTE quando o contato acabou de confirmar explicitamente, na mensagem atual, a proposta enviada antes. O servidor confere a confirmação; se recusar, pergunte de novo de forma clara.",
+      "Executa a ação pendente (agendar, remarcar ou cancelar) SOMENTE quando o contato acabou de confirmar explicitamente, na mensagem atual, a proposta enviada antes. Nunca na mesma resposta em que você chamou propose_*. O servidor confere a confirmação; se recusar, não insista: pergunte de novo ao contato de forma clara.",
     schema: objectSchema({}),
     input: z.object({}).strict(),
   },
@@ -420,6 +436,9 @@ export class AgentToolbox {
       return fail("Limite de ferramentas deste turno atingido. Responda agora ao contato.");
     }
     if (this.done.optedOut && ACTION_TOOLS.has(name)) return fail("O contato foi descadastrado neste turno. Apenas responda.");
+    if (this.context.ambiguousContact && SHARED_PHONE_BLOCKED.has(name)) {
+      return fail("Este telefone pertence a mais de um paciente: agenda, presença e retornos são tratados pela equipe (use request_human).");
+    }
 
     const definition = TOOL_DEFINITIONS[name];
     const parsed = definition.input.safeParse(call.input);
@@ -530,13 +549,11 @@ export class AgentToolbox {
     period: "" | "morning" | "afternoon" | "evening";
     weekday: number;
   }): Promise<ToolOutcome> {
-    if (this.context.ambiguousContact) {
-      return fail("Este telefone pertence a mais de um paciente: a agenda precisa ser tratada pela equipe (use request_human).");
-    }
     let target: AppointmentOption | null = null;
     if (input.purpose === "reschedule") {
       target = this.appointmentByRef(input.appointment_ref);
       if (!target) return fail("Agendamento não encontrado. Use list_my_appointments e informe a referência A#.");
+      if (this.isLate(target)) return this.lateChange("reschedule");
     }
     const preference = {
       ...(input.date && isDateKey(input.date) && input.date >= this.context.today ? { date: input.date } : {}),
@@ -578,16 +595,21 @@ export class AgentToolbox {
     if (procedure) this.state.procedureId ??= procedure.id;
     const wasKnown = this.context.contactKind === "lead" || this.done.leadRegistered;
     this.done.leadRegistered = true;
-    const duplicates = await this.ports.countPossibleDuplicates(name);
-    if (duplicates > 0) {
-      await this.ports.createStaffTask({
-        title: `Possível cadastro duplicado: ${name.split(" ")[0]}`,
-        details: "Lead do WhatsApp com o mesmo nome de outro cadastro e telefone diferente. Confira e unifique se for a mesma pessoa.",
-        urgent: false,
-        dedupeKey: `duplicate:${this.context.conversationId}`,
-      });
+    // Cadastro novo: a equipe é avisada de um possível duplicado (mesmo nome,
+    // outro telefone). Só uma vez por conversa e sem contar ao modelo — a
+    // ferramenta não pode virar consulta de "fulana é cliente da clínica?".
+    if (!wasKnown && !this.state.duplicateChecked) {
+      this.state.duplicateChecked = true;
+      if ((await this.ports.countPossibleDuplicates(name)) > 0) {
+        await this.ports.createStaffTask({
+          title: `Possível cadastro duplicado: ${name.split(" ")[0]}`,
+          details: "Lead do WhatsApp com o mesmo nome de outro cadastro e telefone diferente. Confira e unifique se for a mesma pessoa.",
+          urgent: false,
+          dedupeKey: `duplicate:${this.context.conversationId}`,
+        });
+      }
     }
-    return ok({ status: wasKnown ? "atualizado" : "cadastrado", ...(duplicates > 0 ? { possivel_duplicidade: "equipe avisada" } : {}) });
+    return ok({ status: wasKnown ? "atualizado" : "cadastrado" });
   }
 
   private async updateLead(input: { interest: string; preferred_period: string; note: string }): Promise<ToolOutcome> {
@@ -652,7 +674,6 @@ export class AgentToolbox {
   }
 
   private async proposeBooking(slotRef: string, returnRef: string): Promise<ToolOutcome> {
-    if (this.context.ambiguousContact) return fail("Telefone compartilhado por mais de um paciente: use request_human.");
     if (!this.hasSubject()) return fail("Antes de agendar, cadastre o contato com register_lead (precisa do nome).");
     const slot = this.slotByRef(slotRef);
     if (!slot || slot.forAppointmentId !== null) {
@@ -675,9 +696,9 @@ export class AgentToolbox {
   }
 
   private async proposeReschedule(appointmentRef: string, slotRef: string): Promise<ToolOutcome> {
-    if (this.context.ambiguousContact) return fail("Telefone compartilhado por mais de um paciente: use request_human.");
     const appointment = this.appointmentByRef(appointmentRef);
     if (!appointment) return fail("Agendamento não encontrado entre os do contato (use list_my_appointments).");
+    if (this.isLate(appointment)) return this.lateChange("reschedule");
     const slot = this.slotByRef(slotRef);
     if (!slot || slot.forAppointmentId !== appointment.id) {
       return fail("Horário inválido: consulte check_availability(purpose='reschedule') para este agendamento e use uma referência S# devolvida.");
@@ -693,9 +714,9 @@ export class AgentToolbox {
   }
 
   private async proposeCancellation(appointmentRef: string): Promise<ToolOutcome> {
-    if (this.context.ambiguousContact) return fail("Telefone compartilhado por mais de um paciente: use request_human.");
     const appointment = this.appointmentByRef(appointmentRef);
     if (!appointment) return fail("Agendamento não encontrado entre os do contato (use list_my_appointments).");
+    if (this.isLate(appointment)) return this.lateChange("cancel");
     const pending = this.pendingFor("cancel", { appointment });
     this.state.pendingAction = pending;
     this.done.proposed = pending;
@@ -754,6 +775,7 @@ export class AgentToolbox {
             : `${pending.procedureName ?? "Atendimento"} em ${pending.slot!.label}`,
       });
     }
+    if (result.reason === "too_late") return this.lateChange(pending.type === "cancel" ? "cancel" : "reschedule");
     if (result.reason === "conflict") {
       this.state.offeredSlots = [];
       return ok({ status: "horario_indisponivel", instrucao: "O horário acabou de ser ocupado. Consulte check_availability de novo e ofereça outras opções." });
@@ -762,11 +784,25 @@ export class AgentToolbox {
     return ok({ status: "falhou", instrucao: "Não foi possível concluir. Avise que a equipe vai continuar o atendimento (o sistema já encaminhou)." });
   }
 
+  private isLate(appointment: AppointmentOption): boolean {
+    return tooLateToChange(appointment.startsAt, this.context.now, this.context.changeNoticeHours);
+  }
+
+  /** Remarcar ou cancelar em cima da hora: a equipe assume na hora (antecedência definida pela clínica). */
+  private async lateChange(kind: "reschedule" | "cancel"): Promise<ToolOutcome> {
+    const hours = this.context.changeNoticeHours;
+    this.state.offeredSlots = [];
+    await this.requestHuman(lateChangeReason(kind, hours), false);
+    return ok({
+      status: "transferido",
+      instrucao: `Faltam menos de ${hours} horas para este horário: ${kind === "cancel" ? "o cancelamento" : "a remarcação"} em cima da hora é feito pela equipe, que já foi avisada. Explique isso ao contato com naturalidade, sem prometer o resultado nem fazer novas perguntas.`,
+    });
+  }
+
   private async confirmAttendance(appointmentRef: string): Promise<ToolOutcome> {
     const appointment = this.appointmentByRef(appointmentRef);
     if (!appointment) return fail("Agendamento não encontrado entre os do contato.");
-    const text = normalizeText(this.context.contactText);
-    if (!isExplicitConfirmation(this.context.contactText) && !/\b(confirm\w*|vou (sim|estar|comparecer|la)|estarei|presenca)\b/.test(text)) {
+    if (!isAttendanceConfirmation(this.context.contactText)) {
       return fail("O contato não confirmou presença explicitamente nesta mensagem.");
     }
     const result = await this.ports.confirmAttendance(appointment.id);

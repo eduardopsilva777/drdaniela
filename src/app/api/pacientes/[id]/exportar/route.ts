@@ -33,7 +33,7 @@ export async function GET(request: Request, context: RouteContext<"/api/paciente
     const user = await requirePermission("patients:export");
     const meta = await getRequestMeta();
     const data = await exportPatientData(
-      getDb(),
+      (await getDb()),
       { id: user.id, name: user.name, role: user.role, ...meta },
       id,
       // Nula sem DATA_ENCRYPTION_KEY: a exportação sai assim mesmo, com os conteúdos cifrados marcados como ilegíveis.

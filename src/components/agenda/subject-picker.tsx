@@ -48,20 +48,25 @@ export function SubjectPicker({
   const [error, setError] = useState<string>();
   const [pending, startTransition] = useTransition();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Número da busca mais recente: respostas que chegam fora de ordem são ignoradas.
+  const latest = useRef(0);
 
   useEffect(() => () => clearTimeout(timer.current), []);
 
   function search(text: string) {
     setQuery(text);
     clearTimeout(timer.current);
+    latest.current += 1;
     if (text.trim().length < 2) {
       setResults([]);
       return;
     }
     timer.current = setTimeout(() => {
+      const request = latest.current;
       startTransition(async () => {
         const action = kind === "patient" ? searchPatientsAction : searchLeadsForSchedulingAction;
         const result = await action(text).catch(() => null);
+        if (request !== latest.current) return;
         if (!result || !result.ok) {
           setError(result && !result.ok ? result.error : "Falha de conexão.");
           setResults([]);
@@ -81,6 +86,8 @@ export function SubjectPicker({
       onOpenChange={(next) => {
         setOpen(next);
         if (!next) {
+          clearTimeout(timer.current);
+          latest.current += 1;
           setQuery("");
           setResults([]);
         }
@@ -94,7 +101,7 @@ export function SubjectPicker({
           role="combobox"
           aria-expanded={open}
           aria-invalid={invalid || undefined}
-          aria-describedby={describedBy}
+          aria-describedby={describedBy ?? (invalid ? `${id}-error` : undefined)}
           className="h-9 w-full justify-between font-normal"
         >
           <span className={cn("truncate", !value && "text-muted-foreground")}>

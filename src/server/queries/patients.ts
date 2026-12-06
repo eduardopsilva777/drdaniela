@@ -32,7 +32,7 @@ const ORDER: Record<PatientFilters["ordem"], Prisma.PatientOrderByWithRelationIn
 
 export async function listPatients(filters: PatientFilters, now: Date = new Date()) {
   await requirePermission("patients:read");
-  const db = getDb();
+  const db = await getDb();
   const where: Prisma.PatientWhereInput = {
     AND: [
       searchWhere(filters.busca),
@@ -69,7 +69,7 @@ export async function listPatients(filters: PatientFilters, now: Date = new Date
 
 export async function getPatientProfile(patientId: string) {
   await requirePermission("patients:read");
-  const patient = await getDb().patient.findUnique({
+  const patient = await (await getDb()).patient.findUnique({
     where: { id: patientId },
     include: {
       lead: {
@@ -93,7 +93,7 @@ export type PatientProfile = Awaited<ReturnType<typeof getPatientProfile>>;
 
 export async function getPatientOverview(patientId: string, now: Date) {
   await requirePermission("patients:read");
-  const db = getDb();
+  const db = await getDb();
   const [upcomingAppointments, pendingReturns, activeProtocols, lastRecord] = await Promise.all([
     db.appointment.findMany({
       where: { patientId, startsAt: { gte: now }, status: { in: ["SCHEDULED", "CONFIRMED"] } },
@@ -122,7 +122,7 @@ export async function getPatientOverview(patientId: string, now: Date) {
 
 export async function getPatientAppointments(patientId: string) {
   await requirePermission("appointments:read");
-  return getDb().appointment.findMany({
+  return (await getDb()).appointment.findMany({
     where: { patientId },
     orderBy: { startsAt: "desc" },
     take: 100,
@@ -140,7 +140,7 @@ export async function getPatientAppointments(patientId: string) {
 
 export async function getPatientProcedureRecords(patientId: string) {
   await requirePermission("patients:read");
-  return getDb().procedureRecord.findMany({
+  return (await getDb()).procedureRecord.findMany({
     where: { patientId },
     orderBy: { performedAt: "desc" },
     take: 100,
@@ -158,7 +158,7 @@ export async function getPatientProcedureRecords(patientId: string) {
 
 export async function getPatientInteractions(patientId: string) {
   await requirePermission("patients:read");
-  return getDb().interaction.findMany({
+  return (await getDb()).interaction.findMany({
     where: { patientId },
     orderBy: { occurredAt: "desc" },
     take: 200,
@@ -168,7 +168,7 @@ export async function getPatientInteractions(patientId: string) {
 
 export async function getPatientMessages(patientId: string) {
   await requirePermission("whatsapp:read");
-  const conversations = await getDb().whatsAppConversation.findMany({
+  const conversations = await (await getDb()).whatsAppConversation.findMany({
     where: { patientId },
     select: {
       id: true,
@@ -176,7 +176,7 @@ export async function getPatientMessages(patientId: string) {
       messages: {
         orderBy: { createdAt: "desc" },
         take: 50,
-        select: { id: true, direction: true, body: true, status: true, createdAt: true, templateName: true, provider: true },
+        select: { id: true, direction: true, origin: true, body: true, status: true, createdAt: true, templateName: true, provider: true },
       },
     },
   });
@@ -191,7 +191,7 @@ export async function getPatientMessages(patientId: string) {
 /** Protocolos aplicados, retornos e lembretes do paciente (aba "Protocolos e retornos"). */
 export async function getPatientCare(patientId: string) {
   await requirePermission("returns:read");
-  const db = getDb();
+  const db = await getDb();
   const [protocols, returns, reminders] = await Promise.all([
     db.patientProtocol.findMany({
       where: { patientId },
@@ -247,7 +247,7 @@ export async function searchPatients(query: string, limit = 8) {
   await requirePermission("patients:read");
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
-  return getDb().patient.findMany({
+  return (await getDb()).patient.findMany({
     where: { AND: [{ isActive: true }, searchWhere(trimmed)] },
     orderBy: { fullName: "asc" },
     take: limit,

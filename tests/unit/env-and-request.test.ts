@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseServerEnv } from "@/server/env";
-import { extractClientIp } from "@/server/request-meta";
+import { extractClientIp, resolveClientIp } from "@/server/request-meta";
 
 const BASE = { DATABASE_URL: "postgresql://u:p@localhost:5432/db" };
 
@@ -54,5 +54,21 @@ describe("IP do cliente (X-Forwarded-For)", () => {
     expect(extractClientIp("")).toBeNull();
     expect(extractClientIp("unknown")).toBeNull();
     expect(extractClientIp("203.0.113.9, <script>")).toBeNull();
+  });
+});
+
+describe("IP do cliente: só de fonte confiável", () => {
+  const headers = (values: Record<string, string>) => new Headers(values);
+  const forged = headers({ "x-forwarded-for": "203.0.113.9", "cf-connecting-ip": "198.51.100.7" });
+
+  it("no Cloudflare usa o CF-Connecting-IP e ignora o X-Forwarded-For", () => {
+    expect(resolveClientIp(forged, { cloudflare: true, trustProxy: false })).toBe("198.51.100.7");
+    expect(resolveClientIp(headers({ "x-forwarded-for": "203.0.113.9" }), { cloudflare: true, trustProxy: true })).toBeNull();
+    expect(resolveClientIp(headers({ "cf-connecting-ip": "lixo" }), { cloudflare: true, trustProxy: false })).toBeNull();
+  });
+
+  it("fora do Cloudflare, só com TRUST_PROXY (e nunca pelo CF-Connecting-IP, que o cliente forjaria)", () => {
+    expect(resolveClientIp(forged, { cloudflare: false, trustProxy: true })).toBe("203.0.113.9");
+    expect(resolveClientIp(forged, { cloudflare: false, trustProxy: false })).toBeNull();
   });
 });

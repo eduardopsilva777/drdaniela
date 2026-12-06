@@ -14,9 +14,9 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { CalendarClock, MoreHorizontal } from "lucide-react";
+import { CalendarClock, GripVertical, MoreHorizontal } from "lucide-react";
 import Link from "next/link";
-import { useOptimistic, useState } from "react";
+import { useOptimistic, useState, type ReactNode } from "react";
 
 import { StatusBadge } from "@/components/ui-kit/status-badge";
 import { Button } from "@/components/ui/button";
@@ -130,7 +130,7 @@ export function LeadBoard({ columns, closedWindowDays }: { columns: BoardColumnD
           announcements,
           screenReaderInstructions: {
             draggable:
-              "Para mover um lead entre etapas, pressione espaço, use as setas e pressione espaço de novo para soltar. Esc cancela. Também é possível usar o menu Mover para.",
+              "Para mover um lead entre etapas, pressione espaço na alça de arrastar, use as setas e pressione espaço de novo para soltar. Esc cancela. Também é possível usar o menu Mover para.",
           },
         }}
       >
@@ -147,7 +147,17 @@ export function LeadBoard({ columns, closedWindowDays }: { columns: BoardColumnD
           </div>
         </div>
         <DragOverlay dropAnimation={null}>
-          {activeCard ? <LeadCardContent card={activeCard} dragging /> : null}
+          {activeCard ? (
+            <LeadCardContent
+              card={activeCard}
+              dragging
+              handle={
+                <span className={HANDLE_CLASS}>
+                  <GripVertical aria-hidden className="size-4" />
+                </span>
+              }
+            />
+          ) : null}
         </DragOverlay>
       </DndContext>
       {dialogs}
@@ -202,27 +212,45 @@ function BoardColumn({
   );
 }
 
+const HANDLE_CLASS =
+  "-ml-1.5 flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground cursor-grab active:cursor-grabbing";
+
+/**
+ * O arrasto começa só pela alça: com os eventos no cartão inteiro, Enter e
+ * espaço no link ou no menu acionavam o arrasto em vez de abrir o lead.
+ */
 function DraggableLeadCard({ card, onMove }: { card: BoardCard; onMove: (card: BoardCard, to: LeadStatus) => void }) {
   const disabled = card.status === "CONVERTED";
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useDraggable({
     id: card.id,
     data: { name: card.name },
     disabled,
   });
 
   return (
-    <li
-      ref={setNodeRef}
-      {...attributes}
-      {...listeners}
-      aria-roledescription="lead arrastável"
-      className={cn(
-        "touch-manipulation rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        isDragging && "opacity-40",
-        !disabled && "cursor-grab active:cursor-grabbing",
-      )}
-    >
-      <LeadCardContent card={card} onMove={onMove} />
+    <li ref={setNodeRef} className={cn("rounded-xl", isDragging && "opacity-40")}>
+      <LeadCardContent
+        card={card}
+        onMove={onMove}
+        handle={
+          disabled ? null : (
+            <button
+              type="button"
+              ref={setActivatorNodeRef}
+              {...attributes}
+              {...listeners}
+              aria-roledescription="lead arrastável"
+              aria-label={`Arrastar ${card.name} para outra etapa`}
+              className={cn(
+                HANDLE_CLASS,
+                "touch-none outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              )}
+            >
+              <GripVertical aria-hidden className="size-4" />
+            </button>
+          )
+        }
+      />
     </li>
   );
 }
@@ -231,10 +259,13 @@ function LeadCardContent({
   card,
   onMove,
   dragging,
+  handle,
 }: {
   card: BoardCard;
   onMove?: (card: BoardCard, to: LeadStatus) => void;
   dragging?: boolean;
+  /** Alça de arrastar, antes do nome. */
+  handle?: ReactNode;
 }) {
   return (
     <article
@@ -244,15 +275,17 @@ function LeadCardContent({
       )}
     >
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <Link
-            href={`/leads/${card.id}`}
-            className="block truncate font-medium text-foreground hover:underline hover:underline-offset-4"
-            onPointerDown={(event) => event.stopPropagation()}
-          >
-            {card.name}
-          </Link>
-          <p className="truncate text-xs text-muted-foreground tabular-nums">{card.phoneLabel}</p>
+        <div className="flex min-w-0 items-start gap-1">
+          {handle}
+          <div className="min-w-0">
+            <Link
+              href={`/leads/${card.id}`}
+              className="block truncate font-medium text-foreground hover:underline hover:underline-offset-4"
+            >
+              {card.name}
+            </Link>
+            <p className="truncate text-xs text-muted-foreground tabular-nums">{card.phoneLabel}</p>
+          </div>
         </div>
         {onMove && card.status !== "CONVERTED" ? (
           <DropdownMenu>
@@ -261,7 +294,6 @@ function LeadCardContent({
                 variant="ghost"
                 size="icon-xs"
                 aria-label={`Mover ${card.name} para outra etapa`}
-                onPointerDown={(event) => event.stopPropagation()}
                 className="-mr-1 shrink-0 text-muted-foreground"
               >
                 <MoreHorizontal aria-hidden />

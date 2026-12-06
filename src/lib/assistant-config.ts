@@ -61,6 +61,7 @@ export const assistantMessagesSchema = z.object({
   rescheduled: message(400),
   appointmentCancelled: message(400),
   closing: message(200),
+  mediaReceived: message(400),
 });
 
 export type AssistantMessages = z.output<typeof assistantMessagesSchema>;
@@ -153,17 +154,25 @@ export const assistantConfigSchema = z.object({
     slotStepMinutes: z.number().int().min(10).max(120),
     /** Antecedência mínima entre a conversa e o horário oferecido. */
     minNoticeHours: z.number().int().min(0).max(168),
+    /** Remarcar ou cancelar com menos horas que isso fica com a equipe (0 = sem limite). */
+    changeNoticeHours: z.number().int().min(0).max(168),
     maxDaysAhead: z.number().int().min(1).max(90),
     maxOptions: z.number().int().min(2).max(6),
   }),
   /** Mensagens iniciadas pela clínica (lembretes e acompanhamento). */
-  proactive: z.object({
-    allowedWeekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7),
-    startTime: timeOfDay,
-    endTime: timeOfDay,
-    maxPerDay: z.number().int().min(1).max(5),
-    maxPerWeek: z.number().int().min(1).max(14),
-  }),
+  proactive: z
+    .object({
+      allowedWeekdays: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+      startTime: timeOfDay,
+      endTime: timeOfDay,
+      maxPerDay: z.number().int().min(1).max(5),
+      maxPerWeek: z.number().int().min(1).max(14),
+    })
+    // Início depois do fim deixaria a janela vazia: lembretes adiados para sempre.
+    .refine((value) => value.startTime < value.endTime, {
+      message: "O horário de início precisa ser antes do horário de fim.",
+      path: ["endTime"],
+    }),
   limits: z.object({
     /** Respostas automáticas por conversa por hora (proteção contra repetição e outros robôs). */
     maxRepliesPerHour: z.number().int().min(5).max(60),
@@ -203,6 +212,8 @@ export const DEFAULT_ASSISTANT_MESSAGES: AssistantMessages = {
   appointmentCancelled:
     "Seu agendamento de {data} às {hora} foi cancelado. Se quiser marcar outro horário, é só me chamar.",
   closing: "Por nada! Se precisar de algo, é só chamar.",
+  mediaReceived:
+    "Recebi {tipo}, mas por aqui eu consigo ler só mensagens de texto. Pode me escrever o que você precisa? Também avisei a equipe para dar uma olhada.",
 };
 
 export const DEFAULT_ASSISTANT_PERSONA: AssistantPersona = {
@@ -246,7 +257,7 @@ const DEFAULT_WEEKLY_HOURS: AssistantConfig["booking"]["weeklyHours"] = [
 export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
   enabled: true,
   assistantName: "Assistente virtual",
-  clinicName: "Clínica Dra. Daniela Zilioli",
+  clinicName: "Clínica",
   teamHoursText: "",
   persona: DEFAULT_ASSISTANT_PERSONA,
   agent: DEFAULT_ASSISTANT_AGENT,
@@ -263,6 +274,7 @@ export const DEFAULT_ASSISTANT_CONFIG: AssistantConfig = {
     weeklyHours: DEFAULT_WEEKLY_HOURS,
     slotStepMinutes: 30,
     minNoticeHours: 12,
+    changeNoticeHours: 24,
     maxDaysAhead: 21,
     maxOptions: 4,
   },

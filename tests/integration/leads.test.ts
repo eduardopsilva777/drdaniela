@@ -1,8 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
+import { appointmentCreateSchema } from "@/lib/validation/appointments";
 import { interactionInputSchema, leadConvertSchema, leadInputSchema } from "@/lib/validation/leads";
 import { AuthorizationError } from "@/server/auth/errors";
 import { DomainError } from "@/server/errors";
+import { createAppointment } from "@/server/services/appointments";
 import {
   addLeadInteraction,
   changeLeadStatus,
@@ -128,6 +130,28 @@ describe("funil comercial", () => {
       ["NEW", "SCHEDULED"],
       ["SCHEDULED", "IN_PROGRESS"],
     ]);
+  });
+
+  it("não marca como perdido um lead com agendamento futuro", async () => {
+    const team = await createTeam(db);
+    const lead = await createLead(db, team.asReception, leadInput(), CLOCK);
+    await createAppointment(
+      db,
+      team.asReception,
+      appointmentCreateSchema.parse({
+        subject: "lead",
+        leadId: lead.id,
+        professionalId: team.professional.id,
+        date: "2026-11-04",
+        startTime: "09:00",
+        durationMinutes: 60,
+      }),
+      CLOCK,
+    );
+    await expect(
+      changeLeadStatus(db, team.asReception, { leadId: lead.id, status: "LOST", lostReason: "Preço" }, CLOCK),
+    ).rejects.toMatchObject({ code: "has_upcoming_appointment" });
+    expect((await db.lead.findUniqueOrThrow({ where: { id: lead.id } })).status).toBe("SCHEDULED");
   });
 
   it("perda guarda motivo e data; voltar ao funil limpa o motivo", async () => {

@@ -4,6 +4,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { LeadStatus } from "@/generated/prisma/enums";
 import { dateKeyToDbDate, timeOf, zonedDateTime } from "@/lib/datetime";
 import { LEAD_STATUS_LABELS } from "@/lib/labels";
+import { phoneVariants } from "@/lib/phone";
 import type {
   InteractionInput,
   LeadConvertInput,
@@ -16,6 +17,7 @@ import { DomainError, isUniqueViolation, NotFoundError } from "@/server/errors";
 
 import { recordStaffConsentChange } from "./consent";
 import { assertPermission, auditContext, type Actor } from "./context";
+import { relinkConversationsAfterPhoneChange } from "./conversation-links";
 import { DEFAULT_REMINDER_SETTINGS, scheduleAppointmentReminder, type ReminderSettings } from "./reminders";
 
 /**
@@ -61,10 +63,15 @@ function duplicateLeadError(lead: { id: string; name: string }): DomainError {
 }
 
 async function assertPhoneAvailable(db: DbExecutor, phone: string, excludeLeadId?: string) {
-  const lead = await db.lead.findUnique({ where: { phone }, select: { id: true, name: true } });
-  if (lead && lead.id !== excludeLeadId) throw duplicateLeadError(lead);
+  // Com ou sem o nono dígito do celular é o mesmo número.
+  const variants = phoneVariants(phone);
+  const lead = await db.lead.findFirst({
+    where: { phone: { in: variants }, ...(excludeLeadId ? { id: { not: excludeLeadId } } : {}) },
+    select: { id: true, name: true },
+  });
+  if (lead) throw duplicateLeadError(lead);
 
-  const patient = await db.patient.findFirst({ where: { phone }, select: { id: true, fullName: true } });
+  const patient = await db.patient.findFirst({ where: { phone: { in: variants } }, select: { id: true, fullName: true } });
   if (patient) {
     const message = `Este telefone já está no cadastro de paciente de ${patient.fullName}. Registre o novo interesse na ficha do paciente.`;
     throw new DomainError(message, {
@@ -178,12 +185,14 @@ export async function updateLead(db: DbClient, actor: Actor, leadId: string, inp
   try {
     return await db.$transaction(async (tx) => {
       const lead = await tx.lead.update({ where: { id: leadId }, data });
+      const conversationsUnlinked =
+        current.phone !== lead.phone ? await relinkConversationsAfterPhoneChange(tx, { leadId }, lead.phone) : 0;
       await recordAudit(tx, {
         ...auditContext(actor),
         action: "lead.update",
         entityType: "lead",
         entityId: leadId,
-        metadata: { fields: changed.join(",") },
+        metadata: { fields: changed.join(","), ...(conversationsUnlinked ? { conversationsUnlinked } : {}) },
       });
       if (input.whatsappOptIn !== current.whatsappOptIn) {
         await recordStaffConsentChange(tx, {
@@ -227,6 +236,18 @@ export async function changeLeadStatus(db: DbClient, actor: Actor, change: LeadS
     if (lead.status === change.status) return lead;
 
     const isLost = change.status === "LOST";
+    if (isLost) {
+      // Perdido com horário marcado deixaria o horário na agenda sem lembrete
+      // (o contato fica inativo para mensagens). A equipe decide o agendamento antes.
+      const upcoming = await tx.appointment.count({
+        where: { leadId: lead.id, status: { in: ["SCHEDULED", "CONFIRMED"] }, startsAt: { gt: now } },
+      });
+      if (upcoming > 0) {
+        throw new DomainError("Este lead tem agendamento marcado. Cancele ou conclua o agendamento na agenda antes de marcar como perdido.", {
+          code: "has_upcoming_appointment",
+        });
+      }
+    }
     // Atualização condicional: se outra pessoa mudou a etapa no meio do caminho, nada é sobrescrito.
     const updated = await tx.lead.updateMany({
       where: { id: lead.id, status: lead.status },
@@ -360,7 +381,7 @@ export async function findPatientMatchesForLead(db: DbClient, leadId: string) {
   const lead = await db.lead.findUnique({ where: { id: leadId }, select: { phone: true } });
   if (!lead) throw new NotFoundError("Lead");
   return db.patient.findMany({
-    where: { phone: lead.phone, lead: { is: null } },
+    where: { phone: { in: phoneVariants(lead.phone) }, lead: { is: null } },
     select: { id: true, fullName: true, createdAt: true },
     take: 5,
   });
@@ -399,7 +420,7 @@ export async function convertLeadToPatient(
         patientId = existing.id;
       } else {
         const samePhone = await tx.patient.findFirst({
-          where: { phone: lead.phone },
+          where: { phone: { in: phoneVariants(lead.phone) } },
           select: { id: true, fullName: true },
         });
         if (samePhone && !input.confirmDuplicatePhone) {

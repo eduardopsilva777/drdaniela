@@ -63,7 +63,7 @@ describe("gestão da equipe", () => {
     ).rejects.toThrow(/ao menos uma conta de administração/);
 
     // Com outra administração ativa, rebaixar é permitido.
-    await updateStaffAccount(db, team.asAdmin, team.professional.id, { name: "Daniela", role: "ADMIN" });
+    await updateStaffAccount(db, team.asAdmin, team.professional.id, { name: "Paula", role: "ADMIN" });
     await updateStaffAccount(db, team.asAdmin, team.admin.id, { name: "Helena Admin", role: "PROFESSIONAL" });
     expect((await db.user.findUniqueOrThrow({ where: { id: team.admin.id } })).role).toBe("PROFESSIONAL");
   });
@@ -93,37 +93,40 @@ describe("gestão da equipe", () => {
 });
 
 describe("troca da própria senha", () => {
-  it("confere a senha atual, aplica a política, limpa a pendência e encerra as outras sessões", async () => {
+  it("confere a senha atual, aplica a política, limpa a pendência e troca a sessão", async () => {
     const team = await createTeam(db);
     const { temporaryPassword } = await resetStaffPassword(db, team.asAdmin, team.reception.id);
     const current = await createSession(db, { userId: team.reception.id }, SESSION_POLICY);
     await createSession(db, { userId: team.reception.id }, SESSION_POLICY);
     const actor = actorOf(team.reception);
 
-    const wrong = await changeOwnPassword(db, actor, { currentPassword: "errada", newPassword: "uma frase longa e segura" }, current.sessionId).catch(
+    const wrong = await changeOwnPassword(db, actor, { currentPassword: "errada", newPassword: "uma frase longa e segura" }, { sessionPolicy: SESSION_POLICY }).catch(
       (caught: unknown) => caught,
     );
     expect((wrong as DomainError).code).toBe("wrong_password");
     await expect(
-      changeOwnPassword(db, actor, { currentPassword: temporaryPassword, newPassword: "curta" }, current.sessionId),
+      changeOwnPassword(db, actor, { currentPassword: temporaryPassword, newPassword: "curta" }, { sessionPolicy: SESSION_POLICY }),
     ).rejects.toThrow(/Escolha outra senha/);
 
-    await changeOwnPassword(db, actor, { currentPassword: temporaryPassword, newPassword: "uma frase longa e segura" }, current.sessionId);
+    const rotated = await changeOwnPassword(db, actor, { currentPassword: temporaryPassword, newPassword: "uma frase longa e segura" }, { sessionPolicy: SESSION_POLICY });
     const stored = await db.user.findUniqueOrThrow({ where: { id: team.reception.id } });
     expect(stored.mustChangePassword).toBe(false);
     expect(await verifyPassword(stored.passwordHash, "uma frase longa e segura")).toBe(true);
 
+    // Todas as sessões antigas, inclusive a atual, deixam de valer: fica só a nova.
     const sessions = await db.session.findMany({ where: { userId: team.reception.id } });
-    expect(sessions.map((session) => session.id)).toEqual([current.sessionId]);
+    expect(sessions.map((session) => session.id)).toEqual([rotated.sessionId]);
+    expect(rotated.sessionId).not.toBe(current.sessionId);
   });
 
   it("limita as tentativas de senha atual, como no login", async () => {
     const team = await createTeam(db);
     const { temporaryPassword } = await resetStaffPassword(db, team.asAdmin, team.reception.id);
-    const session = await createSession(db, { userId: team.reception.id }, SESSION_POLICY);
+    await createSession(db, { userId: team.reception.id }, SESSION_POLICY);
     const actor = actorOf(team.reception);
     const attempt = (currentPassword: string) =>
-      changeOwnPassword(db, actor, { currentPassword, newPassword: "uma frase longa e segura" }, session.sessionId).catch(
+      changeOwnPassword(db, actor, { currentPassword, newPassword: "uma frase longa e segura" }, { sessionPolicy: SESSION_POLICY }).then(
+        () => null,
         (caught: unknown) => caught as DomainError,
       );
 

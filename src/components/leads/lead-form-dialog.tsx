@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { fieldAria, FormField } from "@/components/forms/form-field";
 import { FormSelect, type SelectOption } from "@/components/forms/form-select";
@@ -18,8 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { useAction } from "@/hooks/use-action";
-import { useResetOnHide } from "@/hooks/use-reset-on-hide";
+import { useDialogAction } from "@/hooks/use-dialog-action";
 import { firstFieldError } from "@/lib/action-result";
 import { LEAD_PRIORITY_LABELS, LEAD_SOURCE_LABELS } from "@/lib/labels";
 import { saveLeadAction } from "@/server/actions/leads";
@@ -56,20 +55,12 @@ export function LeadFormDialog({
   staff: SelectOption[];
   trigger: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
   const action = saveLeadAction.bind(null, lead?.id ?? null);
-  const { run, pending, fieldErrors, meta, reset } = useAction(action, { onSuccess: () => setOpen(false) });
-  useResetOnHide(() => setOpen(false));
+  const { open, setOpen, run, pending, fieldErrors, meta } = useDialogAction(action);
   const error = (field: string) => firstFieldError(fieldErrors, field);
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) reset();
-      }}
-    >
+    <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>{trigger}</DialogTrigger>
       <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
@@ -145,10 +136,23 @@ export function LeadFormDialog({
 
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Procedimento de interesse" htmlFor="lead-procedure" optional error={error("procedureId")}>
-              <FormSelect id="lead-procedure" name="procedureId" options={procedures} defaultValue={lead?.procedureId} emptyLabel="Nenhum específico" />
+              <FormSelect
+                id="lead-procedure"
+                name="procedureId"
+                options={procedures}
+                defaultValue={lead?.procedureId}
+                emptyLabel="Nenhum específico"
+                invalid={Boolean(error("procedureId"))}
+              />
             </FormField>
             <FormField label="Prioridade" htmlFor="lead-priority" error={error("priority")}>
-              <FormSelect id="lead-priority" name="priority" options={PRIORITY_OPTIONS} defaultValue={lead?.priority ?? "MEDIUM"} />
+              <FormSelect
+                id="lead-priority"
+                name="priority"
+                options={PRIORITY_OPTIONS}
+                defaultValue={lead?.priority ?? "MEDIUM"}
+                invalid={Boolean(error("priority"))}
+              />
             </FormField>
           </div>
 

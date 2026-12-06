@@ -58,7 +58,7 @@ describe("redação de objetos", () => {
     const result = redact({
       userId: "u1",
       password: "segredo",
-      headers: { authorization: "Bearer abc", cookie: "dz_session=abc" },
+      headers: { authorization: "Bearer abc", cookie: "clinni_session=abc" },
       lead: { phone: "+5511987654321", notes: "texto clínico", status: "NEW" },
       list: [{ token: "t" }],
     });

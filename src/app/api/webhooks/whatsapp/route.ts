@@ -1,7 +1,7 @@
 import { after, type NextRequest } from "next/server";
 
 import { getAutomationDependencies } from "@/server/assistant/runtime";
-import { getDb } from "@/server/db";
+import { getDb, type DbClient } from "@/server/db";
 import { getServerEnv } from "@/server/env";
 import { logger } from "@/server/logger";
 import { processAssistantQueue } from "@/server/services/assistant";
@@ -32,14 +32,21 @@ import {
 const MAX_BODY_BYTES = 1024 * 1024;
 
 /**
+ * Espera curta antes de responder: mensagens em sequência ("oi" / "quanto
+ * custa…") chegam juntas na fila e recebem uma resposta só.
+ */
+const BURST_HOLD_MS = 3_000;
+
+/**
  * Agenda a resposta do assistente para depois da resposta à Meta. Se não for
  * possível agendar (fora do ciclo de requisição do Next), as mensagens ficam
  * pendentes e o ciclo de automação as processa — o webhook nunca falha por isso.
  */
-function scheduleAssistant(db: ReturnType<typeof getDb>) {
+function scheduleAssistant(db: DbClient) {
   try {
     after(async () => {
       try {
+        await new Promise((resolve) => setTimeout(resolve, BURST_HOLD_MS));
         await processAssistantQueue(db, getAutomationDependencies());
       } catch (error) {
         logger.error("whatsapp.webhook.assistant_failed", { err: error });
@@ -94,10 +101,16 @@ export async function POST(request: Request) {
     return Response.json({ ignored: true });
   }
 
+  // Fora do try: endereço sem clínica ativa responde 404 (a Meta não reenvia).
+  const db = await getDb();
   try {
-    const db = getDb();
-    const summary = await processWebhookPayload(db, parsed.data);
+    const summary = await processWebhookPayload(db, parsed.data, {
+      phoneNumberId: getServerEnv().WHATSAPP_PHONE_NUMBER_ID ?? null,
+    });
     if (summary.processed > 0) scheduleAssistant(db);
+    // Algum evento falhou: 500 faz a Meta reenviar o lote. Os já processados
+    // são ignorados na reentrega (deduplicação); só o que falhou roda de novo.
+    if (summary.failed > 0) return Response.json(summary, { status: 500 });
     return Response.json(summary);
   } catch (error) {
     // 500 faz a Meta reenviar; o processamento é idempotente.

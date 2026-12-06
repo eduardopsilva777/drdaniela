@@ -52,7 +52,11 @@ export function useLeadMoves(options: { onOptimisticMove?: (leadId: string, to: 
     }
     if (to === "CONVERTED") {
       startTransition(async () => {
-        const result = await getConversionMatchesAction(lead.id);
+        const result = await getConversionMatchesAction(lead.id).catch(() => null);
+        if (!result) {
+          toast.error("Falha de conexão. Tente converter o lead de novo.");
+          return;
+        }
         if (!result.ok) {
           toast.error(result.error);
           return;

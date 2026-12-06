@@ -43,7 +43,7 @@ export async function runAction<T>(
     const meta = await getRequestMeta();
     const data = await handler({
       actor: { id: user.id, name: user.name, role: user.role, ...meta },
-      db: getDb(),
+      db: (await getDb()),
     });
     if (options.refresh !== false) refresh();
     return { ok: true, data, message: options.message };

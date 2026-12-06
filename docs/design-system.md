@@ -136,33 +136,29 @@ Há dois temas: claro (Porcelana) e escuro (Noite). **Por padrão o tema segue o
 | Indicadores (dashboard, protocolos, assistente) | Cartão com borda, rótulo `text-sm` e número `text-metric` |
 | `EmptyState` | Arco pontilhado com o ponto em Íris (o arco enquadra; o ponto marca o próximo passo), título e próximo passo |
 | `AccessDenied`, página de erro, 404 | Mesma linguagem, com o logotipo no 404 |
-| Botões, campos, selects, abas | Alturas padronizadas; foco visível com anel `ring` (35% nos campos, 50% nos demais controles) |
+| Botões, campos, selects, abas | Alturas padronizadas; foco visível com anel `ring` em cor cheia (com transparência ficava abaixo de 3:1 sobre o fundo) |
 | Diálogos e folhas | Título 18 px semibold, sobreposição grafite, raio 18 px |
 | Conversas | Mensagem da equipe em `primary-subtle`, do assistente em `info-subtle`, do contato em `muted` |
 | Barra lateral | Logotipo, clínica ativa, navegação com item ativo em `nav-active`, usuário no rodapé |
 
-## Preparação multi-clínica (somente interface)
+## Várias clínicas na interface
 
-O backend continua com **uma clínica por instalação**. Nada abaixo cria tabelas, muda autenticação ou simula dados:
+O backend já separa as clínicas (ver [multi-clinica.md](multi-clinica.md)). Na interface:
 
-- **Clínica ativa na barra lateral.** O nome vem do cadastro existente (Assistente › Configurações › Nome da clínica).
-  - O menu lista “Sua clínica” e marca a ativa. Já está pronto para listar várias clínicas.
+- **Clínica ativa na barra lateral.** Com várias clínicas, mostra o nome do cadastro central; com uma clínica só, o nome de Assistente › Configurações. Cada clínica tem as próprias contas: o menu lista só a clínica do endereço acessado.
   - Quem pode configurar vê o atalho “Dados da clínica”. Enquanto a configuração nunca foi salva, vê “Configurar a clínica” e o aviso “Configuração pendente”.
-- **Login.** Mostra o nome da clínica **somente depois que a configuração foi salva**, nunca um nome padrão do sistema.
+- **Login.** No endereço de uma clínica, mostra o nome dela. No domínio principal, mostra “Entre pelo endereço da sua clínica”. Endereço desconhecido: página não encontrada.
 - **Configuração inicial (onboarding)** no dashboard, só para administração. Cada etapa é conferida no banco, e o painel some quando todas estão concluídas:
   - dados da clínica salvos;
   - procedimentos ativos;
   - mais de uma conta ativa da equipe;
   - respostas aprovadas na base de conhecimento.
-- **Contrato pronto para o backend.** `getClinicWorkspaces()` devolve `{ active, all, canConfigure }`. Com o modelo multi-clínica, basta preencher `all` com as clínicas do usuário e trocar `active` pela clínica da sessão.
 
-Fica para a próxima etapa, porque exige backend:
+Ainda falta:
 
-- modelo de clínica (tenant) e migrações;
-- clínica na sessão e troca de clínica;
 - upload e armazenamento do logotipo da clínica;
-- página própria de dados da clínica (hoje o nome mora nas configurações do assistente);
-- domínio ou subdomínio por clínica.
+- página própria de dados da clínica (hoje o nome do assistente mora nas configurações do assistente, e o da clínica no cadastro);
+- domínio próprio da clínica, além do subdomínio.
 
 ## Decisões onde o manual não define
 

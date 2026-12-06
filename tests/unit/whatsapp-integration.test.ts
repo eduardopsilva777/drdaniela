@@ -63,6 +63,7 @@ describe("leitura do payload", () => {
           {
             field: "messages",
             value: {
+              metadata: { phone_number_id: "111" },
               contacts: [{ wa_id: "5511987654321", profile: { name: "Maria" } }],
               messages: [
                 { id: "wamid.A", from: "5511987654321", timestamp: "1793710800", type: "text", text: { body: "Oi" } },
@@ -84,6 +85,41 @@ describe("leitura do payload", () => {
     expect(events[1]).toMatchObject({ kind: "message", type: "image", body: null });
     expect(events[2]).toMatchObject({ kind: "status", status: "failed", errorCode: "131026" });
     expect(events.map(webhookEventKey)).toEqual(["msg:wamid.A", "msg:wamid.B", "status:wamid.C:failed"]);
+  });
+
+  it("com o número da clínica configurado, ignora eventos de outro número da mesma conta", () => {
+    expect(extractWebhookEvents(payload, { phoneNumberId: "111" })).toHaveLength(3);
+    expect(extractWebhookEvents(payload, { phoneNumberId: "999" })).toHaveLength(0);
+  });
+
+  it("botões e listas viram texto; de mídia, só a legenda (o conteúdo nunca é baixado)", () => {
+    const parsed = webhookPayloadSchema.parse({
+      object: "whatsapp_business_account",
+      entry: [
+        {
+          id: "1",
+          changes: [
+            {
+              field: "messages",
+              value: {
+                messages: [
+                  { id: "wamid.D", from: "5511987654321", timestamp: "1793710803", type: "button", button: { text: "Confirmar presença", payload: "x" } },
+                  { id: "wamid.E", from: "5511987654321", timestamp: "1793710804", type: "interactive", interactive: { type: "button_reply", button_reply: { id: "1", title: "Quero remarcar" } } },
+                  { id: "wamid.F", from: "5511987654321", timestamp: "1793710805", type: "image", image: { id: "media-1", mime_type: "image/jpeg", caption: "ficou assim" } },
+                  { id: "wamid.G", from: "5511987654321", timestamp: "1793710806", type: "audio", audio: { id: "media-2", voice: true } },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(extractWebhookEvents(parsed).map((event) => (event.kind === "message" ? [event.type, event.body] : null))).toEqual([
+      ["button", "Confirmar presença"],
+      ["interactive", "Quero remarcar"],
+      ["image", "ficou assim"],
+      ["audio", null],
+    ]);
   });
 
   it("rejeita payloads de outros objetos", () => {
@@ -162,9 +198,10 @@ describe("adaptador da Cloud API", () => {
     const timeout = vi.fn(async () => {
       throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
     });
+    // Tempo esgotado: resultado desconhecido (a mensagem pode ter saído), sem reenvio automático.
     await expect(provider(timeout as unknown as typeof fetch).sendText({ to: "+5511987654321", body: "Oi" })).rejects.toMatchObject({
       code: "timeout",
-      retryable: true,
+      retryable: false,
     });
   });
 

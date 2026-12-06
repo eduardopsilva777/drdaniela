@@ -26,12 +26,14 @@ export interface AgendaDay {
   href: string;
 }
 
-const DEFAULT_COLOR = "#e8abb1";
+/** Sem cor no procedimento: o mesmo token dos gráficos (acompanha o tema). */
+const DEFAULT_COLOR = "var(--chart-1)";
 
 function blockStyle(item: AgendaItem): CSSProperties {
   const color = item.color ?? DEFAULT_COLOR;
   if (item.status === "CANCELLED" || item.status === "NO_SHOW") return { borderLeftColor: color };
-  return { borderLeftColor: color, backgroundColor: `${color}24` };
+  // color-mix (e não sufixo hexadecimal de opacidade) funciona com cor do cadastro e com token.
+  return { borderLeftColor: color, backgroundColor: `color-mix(in srgb, ${color} 14%, transparent)` };
 }
 
 function minutesLabel(total: number): string {
@@ -281,7 +283,7 @@ function TimeGrid({
                         onClick={() => onOpen(item)}
                         aria-label={`${item.timeLabel}, ${item.subject.name}, ${APPOINTMENT_STATUS_LABELS[item.status]}`}
                         className={cn(
-                          "absolute z-10 overflow-hidden rounded-md border border-l-[3px] border-border/60 px-1.5 py-1 text-left text-xs leading-tight shadow-sm transition-[filter] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring",
+                          "absolute z-10 overflow-hidden rounded-md border border-l-[3px] border-border/60 px-1.5 py-1 text-left text-xs leading-tight transition-[filter] outline-none hover:brightness-110 focus-visible:ring-2 focus-visible:ring-ring",
                           muted ? "bg-muted/70 text-muted-foreground" : "text-foreground",
                         )}
                         style={{
